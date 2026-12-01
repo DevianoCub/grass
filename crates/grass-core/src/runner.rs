@@ -164,7 +164,33 @@ pub fn run_module(
     }
 
     let output = match serde_json::from_slice::<ModuleOutput>(&stdout_bytes) {
-        Ok(out) => Some(out),
+        Ok(out) => {
+            if out.contract_version != grass_module_api::CONTRACT_VERSION {
+                errors.push(ModuleError {
+                    code: "OUTPUT_CONTRACT_VERSION".to_string(),
+                    message: format!(
+                        "unsupported contract_version: {}",
+                        out.contract_version
+                    ),
+                    path: None,
+                    recoverable: false,
+                });
+                None
+            } else if out.module_id != manifest.id {
+                errors.push(ModuleError {
+                    code: "OUTPUT_MODULE_ID_MISMATCH".to_string(),
+                    message: format!(
+                        "output module_id '{}' does not match manifest '{}'",
+                        out.module_id, manifest.id
+                    ),
+                    path: None,
+                    recoverable: false,
+                });
+                None
+            } else {
+                Some(out)
+            }
+        }
         Err(e) => {
             errors.push(ModuleError {
                 code: "OUTPUT_INVALID_JSON".to_string(),
