@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>grass — Security Audit</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">grass</div>
+        <div class="brand-sub">Linux security audit platform</div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-view="dashboard">Dashboard</button>
+        <button class="nav-item" data-view="findings">Findings</button>
+        <button class="nav-item" data-view="modules">Modules</button>
+        <button class="nav-item" data-view="audit">Audit Log</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="muted">Local API: <span id="api-status">checking…</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="view-title">Dashboard</h1>
+          <div class="muted" id="view-subtitle">Overview of the latest scan</div>
+        </div>
+        <div class="controls">
+          <label class="field">
+            <span>Profile</span>
+            <select id="profile-select"></select>
+          </label>
+          <button id="run-scan" class="btn btn-primary">Run scan</button>
+        </div>
+      </header>
+
+      <section id="view-dashboard" class="view">
+        <div class="cards" id="summary-cards"></div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Module results</h2>
+            <div class="muted" id="report-meta">No report loaded</div>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="modules-results-table">
+              <thead><tr><th>Status</th><th>Module</th><th>Version</th><th>Duration</th><th>Findings</th><th>Errors</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-findings" class="view hidden">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Findings</h2>
+            <div class="filters">
+              <input id="finding-search" class="input" placeholder="Search id, title, path..." />
+              <select id="severity-filter" class="input">
+                <option value="">All severities</option>
+                <option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="findings-table">
+              <thead><tr><th>Severity</th><th>Module</th><th>ID</th><th>Title</th><th>Evidence</th><th>Recommendation</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-header"><h2>Finding details</h2><div class="muted">Selected finding JSON</div></div>
+          <pre id="finding-details" class="codeblock">Select a finding to inspect details.</pre>
+        </div>
+      </section>
+
+      <section id="view-modules" class="view hidden">
+        <div class="panel">
+          <div class="panel-header"><h2>Discovered modules</h2><div class="muted" id="modules-meta"></div></div>
+          <div class="table-wrap">
+            <table class="table" id="modules-table">
+              <thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Type</th><th>Privileges</th><th>Entrypoint</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-audit" class="view hidden">
+        <div class="panel">
+          <div class="panel-header"><h2>Audit log</h2><div class="muted">Recent module executions</div></div>
+          <div class="table-wrap">
+            <table class="table" id="audit-table">
+              <thead><tr><th>Time</th><th>Profile</th><th>Module</th><th>Status</th><th>Duration</th><th>Findings</th><th>Errors</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

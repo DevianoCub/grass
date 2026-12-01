@@ -1,0 +1,241 @@
+const state = {
+  report: null,
+  modules: [],
+  profiles: [],
+  audit: [],
+  selectedFinding: null,
+};
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+function esc(s) {
+  return String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  setTimeout(() => t.classList.add('hidden'), 2500);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function setView(name) {
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  $$('.view').forEach(v => v.classList.add('hidden'));
+  $(`#view-${name}`).classList.remove('hidden');
+  const titles = {
+    dashboard: ['Dashboard', 'Overview of the latest scan'],
+    findings: ['Findings', 'Inspect and filter security findings'],
+    modules: ['Modules', 'Discovered module contracts'],
+    audit: ['Audit Log', 'Recent module executions'],
+  };
+  $('#view-title').textContent = titles[name][0];
+  $('#view-subtitle').textContent = titles[name][1];
+}
+
+function sevBadge(sev) {
+  const s = String(sev || 'info').toLowerCase();
+  return `<span class="badge sev-${esc(s)}">${esc(s)}</span>`;
+}
+
+function statusClass(status) {
+  return `status-${String(status || '').toLowerCase()}`;
+}
+
+function fmtTs(ts) {
+  if (!ts) return '-';
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return esc(ts);
+  return new Date(n).toLocaleString();
+}
+
+function renderSummary() {
+  const report = state.report;
+  const cards = $('#summary-cards');
+  if (!report) {
+    cards.innerHTML = `
+      <div class="card"><div class="label">Status</div><div class="value">No data</div><div class="detail">Run a scan to generate a report</div></div>`;
+    $('#report-meta').textContent = 'No report loaded';
+    $('#modules-results-table tbody').innerHTML = '';
+    return;
+  }
+  const s = report.summary || {};
+  $('#report-meta').textContent = `Profile: ${report.profile} | Target: ${report.target_role || '-'} | Modules: ${s.total_modules ?? 0}`;
+  const items = [
+    ['Total modules', s.total_modules ?? 0, 'Discovered in scan'],
+    ['OK', s.ok ?? 0, 'Completed without errors'],
+    ['Warnings', s.warning ?? 0, 'Recoverable issues'],
+    ['Errors', s.error ?? 0, 'Execution failures'],
+    ['Findings', s.findings_total ?? 0, 'Audit findings'],
+  ];
+  cards.innerHTML = items.map(([label, value, detail]) => `
+    <div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="detail">${esc(detail)}</div></div>
+  `).join('');
+
+  const tbody = $('#modules-results-table tbody');
+  tbody.innerHTML = (report.modules || []).map(m => `
+    <tr>
+      <td class="${statusClass(m.status)}">${esc(m.status)}</td>
+      <td class="mono">${esc(m.module_id)}</td>
+      <td>${esc(m.module_version)}</td>
+      <td>${esc(m.duration_ms)} ms</td>
+      <td>${esc((m.findings||[]).length)}</td>
+      <td>${esc((m.errors||[]).length)}</td>
+    </tr>
+  `).join('');
+}
+
+function allFindings() {
+  const report = state.report;
+  if (!report) return [];
+  const out = [];
+  for (const m of report.modules || []) {
+    for (const f of m.findings || []) {
+      out.push({ module: m.module_id, finding: f });
+    }
+  }
+  return out;
+}
+
+function renderFindings() {
+  const q = $('#finding-search').value.trim().toLowerCase();
+  const sev = $('#severity-filter').value.toLowerCase();
+  const rows = allFindings().filter(({ module, finding }) => {
+    if (sev && String(finding.severity).toLowerCase() !== sev) return false;
+    if (!q) return true;
+    const hay = [module, finding.id, finding.title, finding.recommendation, JSON.stringify(finding.evidence || {})].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  const tbody = $('#findings-table tbody');
+  tbody.innerHTML = rows.map(({ module, finding }, idx) => `
+    <tr data-idx="${idx}" class="finding-row">
+      <td>${sevBadge(finding.severity)}</td>
+      <td class="mono">${esc(module)}</td>
+      <td class="mono">${esc(finding.id)}</td>
+      <td>${esc(finding.title)}</td>
+      <td class="mono">${esc(JSON.stringify(finding.evidence || {}))}</td>
+      <td>${esc(finding.recommendation || '')}</td>
+    </tr>
+  `).join('') || `<tr><td colspan="6" class="muted">No findings match the current filter.</td></tr>`;
+
+  tbody.querySelectorAll('.finding-row').forEach((tr, i) => {
+    tr.addEventListener('click', () => {
+      state.selectedFinding = rows[i];
+      $('#finding-details').textContent = JSON.stringify(rows[i], null, 2);
+    });
+  });
+  if (!rows.length) $('#finding-details').textContent = 'No findings match the current filter.';
+}
+
+function renderModules() {
+  $('#modules-meta').textContent = `${state.modules.length} modules discovered`;
+  $('#modules-table tbody').innerHTML = state.modules.map(m => `
+    <tr>
+      <td class="mono">${esc(m.id)}</td>
+      <td>${esc(m.name)}</td>
+      <td>${esc(m.version)}</td>
+      <td>${esc(m.type)}</td>
+      <td>${esc(m.privileges?.mode || (m.privileges?.required ? 'privileged' : 'unprivileged'))}</td>
+      <td class="mono">${esc(m.entrypoint)}</td>
+    </tr>
+  `).join('') || `<tr><td colspan="6" class="muted">No modules found.</td></tr>`;
+}
+
+function renderAudit() {
+  $('#audit-table tbody').innerHTML = state.audit.slice().reverse().map(e => `
+    <tr>
+      <td class="mono">${esc(fmtTs(e.ts_ms))}</td>
+      <td>${esc(e.profile || '-')}</td>
+      <td class="mono">${esc(e.module_id)}</td>
+      <td class="${statusClass(e.status)}">${esc(e.status)}</td>
+      <td>${esc(e.duration_ms)} ms</td>
+      <td>${esc(e.findings)}</td>
+      <td>${esc(e.errors)}</td>
+    </tr>
+  `).join('') || `<tr><td colspan="7" class="muted">No audit events.</td></tr>`;
+}
+
+async function loadProfiles() {
+  const data = await api('/api/profiles');
+  state.profiles = data.profiles || [];
+  const sel = $('#profile-select');
+  sel.innerHTML = state.profiles.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')
+    || '<option value="desktop-baseline">desktop-baseline</option>';
+}
+
+async function loadModules() {
+  const data = await api('/api/modules');
+  state.modules = data.modules || [];
+  renderModules();
+}
+
+async function loadLatest() {
+  const data = await api('/api/scans/latest');
+  state.report = data.report;
+  renderSummary();
+  renderFindings();
+}
+
+async function loadAudit() {
+  const data = await api('/api/audit-log?limit=200');
+  state.audit = data.events || [];
+  renderAudit();
+}
+
+async function runScan() {
+  const btn = $('#run-scan');
+  btn.disabled = true;
+  btn.textContent = 'Running...';
+  try {
+    const profile = $('#profile-select').value;
+    const data = await api('/api/scans', { method: 'POST', body: JSON.stringify({ profile }) });
+    state.report = data.report;
+    renderSummary();
+    renderFindings();
+    await loadAudit();
+    toast('Scan completed');
+  } catch (e) {
+    toast(`Scan failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Run scan';
+  }
+}
+
+async function init() {
+  $$('.nav-item').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  $('#run-scan').addEventListener('click', runScan);
+  $('#finding-search').addEventListener('input', renderFindings);
+  $('#severity-filter').addEventListener('change', renderFindings);
+
+  try {
+    await api('/api/health');
+    $('#api-status').textContent = 'online';
+    $('#api-status').style.color = 'var(--ok)';
+  } catch {
+    $('#api-status').textContent = 'offline';
+    $('#api-status').style.color = 'var(--err)';
+  }
+
+  await Promise.all([loadProfiles(), loadModules(), loadLatest(), loadAudit()]);
+  renderSummary();
+  renderFindings();
+}
+
+init().catch(e => toast(e.message));
