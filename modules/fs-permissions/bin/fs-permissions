@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+import json
+import os
+import stat
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("expected", None)
+    kw.setdefault("actual", None)
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["filesystem", "permissions"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def check_path_perms(path, expected_mode_max, owner_uid, owner_gid, findings, fid_prefix):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        add_finding(
+            findings,
+            id=f"{fid_prefix}-MISS",
+            severity="low",
+            title=f"Critical path missing: {path}",
+            evidence={"path": path, "observed": "missing"},
+            expected="path exists",
+            actual="missing",
+            recommendation=f"Verify whether {path} should exist on this system/profile.",
+        )
+        return
+    except PermissionError:
+        add_finding(
+            findings,
+            id=f"{fid_prefix}-PERM",
+            severity="low",
+            title=f"Permission denied reading metadata: {path}",
+            evidence={"path": path, "observed": "permission denied"},
+            expected="readable metadata",
+            actual="permission denied",
+            recommendation="Run module with sufficient privileges or adjust profile.",
+        )
+        return
+
+    mode = stat.S_IMODE(st.st_mode)
+    owner = st.st_uid
+    group = st.st_gid
+    problems = []
+    if mode & ~expected_mode_max:
+        problems.append(f"mode {oct(mode)} exceeds allowed {oct(expected_mode_max)}")
+    if owner_uid is not None and owner != owner_uid:
+        problems.append(f"owner uid {owner} != {owner_uid}")
+    if owner_gid is not None and group != owner_gid:
+        problems.append(f"group gid {group} != {owner_gid}")
+
+    if problems:
+        add_finding(
+            findings,
+            id=f"{fid_prefix}-MODE",
+            severity="high" if "/shadow" in path or path.endswith("/sudoers") else "medium",
+            title=f"Insecure permissions/ownership: {path}",
+            description="Critical file has broader permissions or unexpected ownership.",
+            evidence={"path": path, "observed": f"mode={oct(mode)} uid={owner} gid={group}"},
+            expected=f"mode<={oct(expected_mode_max)} uid={owner_uid} gid={owner_gid}",
+            actual=f"mode={oct(mode)} uid={owner} gid={group}",
+            recommendation=f"Restrict permissions/ownership for {path}.",
+        )
+
+
+def walk_limited(root, max_depth, max_entries, exclude_paths):
+    count = 0
+    root = os.path.abspath(root)
+    if not os.path.exists(root):
+        return
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        rel = os.path.relpath(dirpath, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        if depth > max_depth:
+            dirnames[:] = []
+            continue
+        pruned = []
+        for d in dirnames:
+            full = os.path.abspath(os.path.join(dirpath, d))
+            if any(full == ex or full.startswith(ex + os.sep) for ex in exclude_paths):
+                continue
+            pruned.append(d)
+        dirnames[:] = pruned
+        for name in list(dirnames) + list(filenames):
+            full = os.path.abspath(os.path.join(dirpath, name))
+            if any(full == ex or full.startswith(ex + os.sep) for ex in exclude_paths):
+                continue
+            count += 1
+            if count > max_entries:
+                return
+            yield full
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({
+            "contract_version": "1.0", "module_id": "fs-permissions", "module_version": "0.1.0",
+            "status": "error", "started_at": started_at, "finished_at": now_iso(),
+            "findings": [], "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]
+        })
+        return 0
+
+    config = inp.get("config") or {}
+    findings = []
+    errors = []
+
+    critical_paths = config.get("paths") or ["/etc/passwd", "/etc/shadow", "/etc/ssh"]
+    exclude_paths = [os.path.abspath(p) for p in config.get("exclude_paths", [])]
+    max_depth = int(config.get("max_depth", 3))
+    max_entries = int(config.get("max_entries", 5000))
+    suid_paths = config.get("suid_sgid_paths", ["/usr/bin", "/usr/sbin", "/bin", "/sbin"])
+    world_writable_paths = config.get("world_writable_paths", ["/etc", "/var/tmp"])
+    ww_example_limit = int(config.get("ww_example_limit", 10))
+    suid_example_limit = int(config.get("suid_example_limit", 10))
+
+    policies = {
+        "/etc/passwd": (0o644, 0, 0, "FSP-001"),
+        "/etc/shadow": (0o640, 0, None, "FSP-002"),
+        "/etc/ssh": (0o755, 0, 0, "FSP-003"),
+        "/etc/sudoers": (0o440, 0, 0, "FSP-004"),
+    }
+    for p in critical_paths:
+        pol = policies.get(p)
+        if pol:
+            max_mode, uid, gid, fid = pol
+            check_path_perms(p, max_mode, uid, gid, findings, fid)
+        else:
+            try:
+                st = os.lstat(p)
+                mode = stat.S_IMODE(st.st_mode)
+                if mode & 0o002:
+                    add_finding(findings, id="FSP-GEN-WW", severity="high", title=f"World-writable critical path: {p}",
+                                evidence={"path": p, "observed": oct(mode)}, expected="not world-writable", actual=oct(mode),
+                                recommendation=f"Remove world-writable bit from {p}.")
+            except FileNotFoundError:
+                pass
+            except PermissionError:
+                errors.append({"code": "PERMISSION_DENIED", "message": f"permission denied: {p}", "path": p, "recoverable": True})
+
+    # SUID/SGID scan grouped per root
+    for root in suid_paths:
+        if not os.path.exists(root):
+            continue
+        examples = []
+        total = 0
+        for full in walk_limited(root, max_depth=max_depth, max_entries=max_entries, exclude_paths=exclude_paths) or []:
+            try:
+                st = os.lstat(full)
+            except Exception:
+                continue
+            mode = st.st_mode
+            if stat.S_ISREG(mode) and (mode & (stat.S_ISUID | stat.S_ISGID)):
+                total += 1
+                if len(examples) < suid_example_limit:
+                    examples.append({"path": full, "mode": oct(stat.S_IMODE(mode)), "uid": st.st_uid, "gid": st.st_gid})
+        if total:
+            add_finding(
+                findings,
+                id="FSP-SUID",
+                severity="medium",
+                title=f"SUID/SGID executables found under {root}",
+                description="SUID/SGID binaries increase attack surface when unnecessary.",
+                evidence={"root": root, "count": total, "examples": examples},
+                expected="only required SUID/SGID binaries",
+                actual=f"{total} SUID/SGID binaries found",
+                recommendation="Review listed binaries; remove SUID/SGID bit where not required.",
+                tags=["filesystem", "permissions", "suid"],
+            )
+
+    # World-writable scan grouped per root
+    for root in world_writable_paths:
+        if not os.path.exists(root):
+            continue
+        examples = []
+        total = 0
+        for full in walk_limited(root, max_depth=max_depth, max_entries=max_entries, exclude_paths=exclude_paths) or []:
+            try:
+                st = os.lstat(full)
+            except Exception:
+                continue
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o002:
+                if full in ("/tmp", "/var/tmp") and stat.S_ISDIR(st.st_mode) and (mode & stat.S_ISVTX):
+                    continue
+                total += 1
+                if len(examples) < ww_example_limit:
+                    examples.append({"path": full, "mode": oct(mode), "type": "dir" if stat.S_ISDIR(st.st_mode) else "file"})
+        if total:
+            add_finding(
+                findings,
+                id="FSP-WW",
+                severity="high",
+                title=f"World-writable paths found under {root}",
+                description="World-writable files/directories can be abused for tampering.",
+                evidence={"root": root, "count": total, "examples": examples},
+                expected="no world-writable bit (or sticky bit for shared temp dirs)",
+                actual=f"{total} world-writable paths found",
+                recommendation="Review listed paths; remove world-writable permissions or set sticky bit where appropriate.",
+                tags=["filesystem", "permissions", "world-writable"],
+            )
+
+    status = "ok"
+    has_fatal = any(not e.get("recoverable", False) for e in errors)
+    if has_fatal:
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({
+        "contract_version": "1.0",
+        "module_id": "fs-permissions",
+        "module_version": "0.1.0",
+        "status": status,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "findings": findings,
+        "errors": errors,
+    })
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

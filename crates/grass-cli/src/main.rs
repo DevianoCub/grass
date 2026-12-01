@@ -1,0 +1,134 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand, ValueEnum};
+use grass_core::{discover_modules, run_scan, ScanOptions};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser, Debug)]
+#[command(name = "grass", version, about = "Modular Linux security audit environment")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Module operations
+    Modules {
+        #[command(subcommand)]
+        command: ModuleCommands,
+    },
+    /// Run security scan using a profile
+    Scan {
+        /// Path to profile TOML file
+        #[arg(long)]
+        profile: PathBuf,
+
+        /// Modules directory
+        #[arg(long, default_value = "modules")]
+        modules_dir: PathBuf,
+
+        /// Output format
+        #[arg(long, default_value = "text")]
+        format: OutputFormat,
+
+        /// Optional output file path (JSON/text content)
+        #[arg(long)]
+        output: Option<PathBuf>,
+
+        /// Optional audit log file path (JSON lines)
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+
+        /// Exit with code 1 when any finding is present (not only high/critical)
+        #[arg(long, default_value_t = false)]
+        fail_on_findings: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ModuleCommands {
+    /// List discovered modules
+    List {
+        /// Modules directory
+        #[arg(long, default_value = "modules")]
+        modules_dir: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Modules { command } => match command {
+            ModuleCommands::List { modules_dir } => {
+                let modules = discover_modules(&modules_dir)?;
+                if modules.is_empty() {
+                    println!("No modules found in {}", modules_dir.display());
+                    return Ok(ExitCode::SUCCESS);
+                }
+                for m in modules {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        m.manifest.id,
+                        m.manifest.version,
+                        m.manifest.entrypoint,
+                        m.manifest_path.display()
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Commands::Scan {
+            profile,
+            modules_dir,
+            format,
+            output,
+            audit_log,
+            fail_on_findings,
+        } => {
+            let report = run_scan(ScanOptions {
+                profile_path: &profile,
+                modules_dir: &modules_dir,
+                audit_log_path: audit_log.as_deref(),
+            })?;
+
+            let rendered = match format {
+                OutputFormat::Text => report.to_text(),
+                OutputFormat::Json => serde_json::to_string_pretty(&report)?,
+            };
+
+            if let Some(path) = output {
+                std::fs::write(&path, &rendered)?;
+                println!("Report written to {}", path.display());
+            } else {
+                println!("{rendered}");
+            }
+
+            if report.has_execution_errors() {
+                return Ok(ExitCode::from(2));
+            }
+            if report.has_high_or_critical_findings()
+                || (fail_on_findings && report.summary.findings_total > 0)
+            {
+                return Ok(ExitCode::from(1));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}

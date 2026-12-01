@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "id": "user-auth",
+  "version": "0.1.0",
+  "name": "User and Auth Audit",
+  "description": "Checks UID 0 accounts, basic password/auth hygiene, and sudo policy basics",
+  "type": "audit",
+  "entrypoint": "./bin/user-auth",
+  "supported_targets": [
+    { "os": "linux", "distro": "ubuntu", "versions": ["24.04"], "roles": ["desktop", "server"] }
+  ],
+  "privileges": {
+    "required": false,
+    "mode": "unprivileged",
+    "capabilities": [],
+    "paths_read": ["/etc/passwd", "/etc/shadow", "/etc/login.defs"],
+    "paths_write": [],
+    "commands": []
+  },
+  "timeout_ms": 30000,
+  "tags": ["users", "auth", "audit"]
+}

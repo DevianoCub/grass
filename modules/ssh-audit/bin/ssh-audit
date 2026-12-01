@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def parse_sshd_config(path):
+    directives = {}
+    errors = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for lineno, line in enumerate(f, start=1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                # Remove inline comments only when preceded by whitespace
+                if " #" in stripped:
+                    stripped = stripped.split(" #", 1)[0].strip()
+                parts = stripped.split(None, 1)
+                if len(parts) != 2:
+                    continue
+                key = parts[0].lower()
+                value = parts[1].strip()
+                # OpenSSH: for most directives, first obtained value is used.
+                directives.setdefault(key, {"value": value, "line": lineno})
+    except FileNotFoundError:
+        errors.append({
+            "code": "CONFIG_NOT_FOUND",
+            "message": f"sshd_config not found: {path}",
+            "path": path,
+            "recoverable": True,
+        })
+    except PermissionError:
+        errors.append({
+            "code": "PERMISSION_DENIED",
+            "message": f"permission denied reading sshd_config: {path}",
+            "path": path,
+            "recoverable": False,
+        })
+    except OSError as e:
+        errors.append({
+            "code": "CONFIG_READ_ERROR",
+            "message": str(e),
+            "path": path,
+            "recoverable": False,
+        })
+    return directives, errors
+
+
+def get_actual(directives, key):
+    item = directives.get(key.lower())
+    return item["value"] if item else None
+
+
+def normalize_bool_like(value):
+    if value is None:
+        return None
+    return value.strip().lower()
+
+
+def add_finding(findings, *, fid, severity, title, description, path, observed, expected, actual, recommendation, tags):
+    findings.append({
+        "id": fid,
+        "severity": severity,
+        "title": title,
+        "description": description,
+        "evidence": {"path": path, "observed": observed},
+        "expected": expected,
+        "actual": actual,
+        "recommendation": recommendation,
+        "remediation": {"supported": False, "kind": "none"},
+        "references": [],
+        "tags": tags,
+    })
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({
+            "contract_version": "1.0",
+            "module_id": "ssh-audit",
+            "module_version": "0.1.0",
+            "status": "error",
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "findings": [],
+            "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}],
+        })
+        return 0
+
+    config = inp.get("config") or {}
+    target = inp.get("target") or {}
+    role = (target.get("role") or "").lower()
+    profile = target.get("profile") or ""
+
+    path = config.get("sshd_config_path", "/etc/ssh/sshd_config")
+    required = bool(config.get("required", role == "server"))
+    directives, errors = parse_sshd_config(path)
+
+    findings = []
+
+    if any(e["code"] == "CONFIG_NOT_FOUND" for e in errors):
+        if required:
+            add_finding(
+                findings,
+                fid="SSH-000",
+                severity="medium",
+                title="sshd_config is missing",
+                description="SSH config was not found while SSH audit is required by profile/policy.",
+                path=path,
+                observed="file not found",
+                expected="sshd_config present or SSH explicitly not required",
+                actual="missing",
+                recommendation="Install/configure SSH intentionally or mark ssh-audit as not required for this profile.",
+                tags=["ssh", "config"],
+            )
+            status = "warning"
+            emit({
+                "contract_version": "1.0",
+                "module_id": "ssh-audit",
+                "module_version": "0.1.0",
+                "status": status,
+                "started_at": started_at,
+                "finished_at": now_iso(),
+                "findings": findings,
+                "errors": [e for e in errors if e["code"] != "CONFIG_NOT_FOUND"],
+            })
+            return 0
+        emit({
+            "contract_version": "1.0",
+            "module_id": "ssh-audit",
+            "module_version": "0.1.0",
+            "status": "skipped",
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "findings": [],
+            "errors": [{"code": "SSH_NOT_PRESENT", "message": f"sshd_config not found at {path}; module not required for profile {profile}", "path": path, "recoverable": True}],
+        })
+        return 0
+
+    fatal_errors = [e for e in errors if not e.get("recoverable", False)]
+    if fatal_errors:
+        emit({
+            "contract_version": "1.0",
+            "module_id": "ssh-audit",
+            "module_version": "0.1.0",
+            "status": "error",
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "findings": [],
+            "errors": errors,
+        })
+        return 0
+
+    # Expected values: config overrides defaults; defaults depend on role/profile.
+    is_server = role == "server"
+    defaults = {
+        "permitrootlogin": "no" if is_server else "prohibit-password",
+        "passwordauthentication": "no" if is_server else "yes",
+        "permitemptypasswords": "no",
+        "x11forwarding": "no" if is_server else "no",
+        "maxauthtries": "4",
+        "pubkeyauthentication": "yes",
+    }
+    rule_expectations = {}
+    for k, v in defaults.items():
+        rule_expectations[k] = str(config.get(k, v)).lower()
+
+    checks = [
+        ("permitrootlogin", "SSH-001", "high", "PermitRootLogin should be restricted", "Root SSH login increases impact of credential compromise."),
+        ("passwordauthentication", "SSH-002", "high", "PasswordAuthentication should be disabled where possible", "Password auth increases brute-force and credential-stuffing risk."),
+        ("permitemptypasswords", "SSH-003", "critical", "PermitEmptyPasswords must be disabled", "Empty passwords allow trivial unauthorized access."),
+        ("x11forwarding", "SSH-004", "medium", "X11Forwarding should be disabled on servers", "X11 forwarding increases attack surface."),
+        ("maxauthtries", "SSH-005", "medium", "MaxAuthTries should be limited", "High authentication attempt limits increase brute-force exposure."),
+        ("pubkeyauthentication", "SSH-006", "info", "PubkeyAuthentication should be enabled", "Public key auth is generally stronger than password auth."),
+    ]
+
+    for key, fid, severity, title, description in checks:
+        expected = rule_expectations.get(key)
+        actual_raw = get_actual(directives, key)
+        actual = normalize_bool_like(actual_raw)
+
+        if key == "maxauthtries":
+            try:
+                actual_int = int(actual_raw) if actual_raw is not None else None
+                expected_int = int(expected)
+            except Exception:
+                actual_int = None
+                expected_int = 4
+            if actual_int is None:
+                add_finding(
+                    findings,
+                    fid=fid,
+                    severity="low",
+                    title="MaxAuthTries is not explicitly set",
+                    description="Explicit authentication limits make security posture clearer.",
+                    path=path,
+                    observed="MaxAuthTries not set",
+                    expected=f"MaxAuthTries {expected_int}",
+                    actual="not set",
+                    recommendation=f"Set MaxAuthTries to {expected_int} or lower according to policy.",
+                    tags=["ssh", "auth"],
+                )
+            elif actual_int > expected_int:
+                add_finding(
+                    findings,
+                    fid=fid,
+                    severity=severity,
+                    title=title,
+                    description=description,
+                    path=path,
+                    observed=f"MaxAuthTries {actual_raw}",
+                    expected=f"MaxAuthTries <= {expected_int}",
+                    actual=f"MaxAuthTries {actual_raw}",
+                    recommendation=f"Reduce MaxAuthTries to {expected_int} or lower.",
+                    tags=["ssh", "auth"],
+                )
+            continue
+
+        # For PermitRootLogin allow specific secure values
+        if key == "permitrootlogin":
+            allowed = {expected}
+            if expected == "no":
+                allowed = {"no"}
+            if expected == "prohibit-password":
+                allowed = {"prohibit-password", "no"}
+            if actual is None:
+                # OpenSSH default is prohibit-password; flag if policy wants stricter
+                if "prohibit-password" not in allowed and "no" not in allowed:
+                    pass
+                if expected == "no":
+                    add_finding(
+                        findings,
+                        fid=fid,
+                        severity=severity,
+                        title=title,
+                        description=description,
+                        path=path,
+                        observed="PermitRootLogin not set (effective default depends on OpenSSH version)",
+                        expected=f"PermitRootLogin {expected}",
+                        actual="not set",
+                        recommendation=f"Set PermitRootLogin {expected} explicitly.",
+                        tags=["ssh", "auth"],
+                    )
+                continue
+            if actual not in allowed:
+                add_finding(
+                    findings,
+                    fid=fid,
+                    severity=severity,
+                    title=title,
+                    description=description,
+                    path=path,
+                    observed=f"PermitRootLogin {actual_raw}",
+                    expected=f"PermitRootLogin {expected}",
+                    actual=f"PermitRootLogin {actual_raw}",
+                    recommendation=f"Set PermitRootLogin to {expected}.",
+                    tags=["ssh", "auth"],
+                )
+            continue
+
+        if actual is None:
+            # Only report missing explicit value for high-signal directives
+            if key in {"passwordauthentication", "permitemptypasswords"} and expected == "no":
+                add_finding(
+                    findings,
+                    fid=fid,
+                    severity="low",
+                    title=f"{key} is not explicitly set",
+                    description=description,
+                    path=path,
+                    observed=f"{key} not set",
+                    expected=f"{key} {expected}",
+                    actual="not set",
+                    recommendation=f"Set {key} {expected} explicitly.",
+                    tags=["ssh", "auth"],
+                )
+            continue
+
+        if actual != expected:
+            add_finding(
+                findings,
+                fid=fid,
+                severity=severity,
+                title=title,
+                description=description,
+                path=path,
+                observed=f"{key} {actual_raw}",
+                expected=f"{key} {expected}",
+                actual=f"{key} {actual_raw}",
+                recommendation=f"Set {key} to {expected}.",
+                tags=["ssh", "auth"],
+            )
+
+    status = "ok" if not findings else "warning"
+    emit({
+        "contract_version": "1.0",
+        "module_id": "ssh-audit",
+        "module_version": "0.1.0",
+        "status": status,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "findings": findings,
+        "errors": errors,
+    })
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

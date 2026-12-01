@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["auth", "users"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def read_lines(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.readlines()
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "user-auth", "module_version": "0.1.0", "status": "error",
+              "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    passwd_path = config.get("passwd_path", "/etc/passwd")
+    shadow_path = config.get("shadow_path", "/etc/shadow")
+    login_defs_path = config.get("login_defs_path", "/etc/login.defs")
+    allowed_uid0 = set(config.get("allowed_uid0", ["root"]))
+
+    findings = []
+    errors = []
+
+    # /etc/passwd checks
+    try:
+        for line in read_lines(passwd_path):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(":")
+            if len(parts) < 7:
+                continue
+            name, _, uid_s, gid_s, _, _, shell = parts[:7]
+            try:
+                uid = int(uid_s)
+            except ValueError:
+                continue
+            if uid == 0 and name not in allowed_uid0:
+                add_finding(findings, id="UA-001", severity="critical", title="Unexpected UID 0 account",
+                            description="Accounts with UID 0 have root privileges.",
+                            evidence={"path": passwd_path, "observed": f"user={name} uid=0"},
+                            expected=f"only UID 0 accounts: {sorted(allowed_uid0)}",
+                            actual=f"user={name} uid=0",
+                            recommendation="Remove or reassign UID 0 account unless strictly required.")
+            if parts[1] == "":
+                add_finding(findings, id="UA-002", severity="critical", title="Empty password field in /etc/passwd",
+                            description="Empty password field can allow passwordless login depending on system config.",
+                            evidence={"path": passwd_path, "observed": f"user={name} has empty passwd field"},
+                            expected="no empty password fields",
+                            actual=f"user={name} empty passwd field",
+                            recommendation="Lock account or set a strong password.")
+    except FileNotFoundError:
+        errors.append({"code": "CONFIG_NOT_FOUND", "message": f"not found: {passwd_path}", "path": passwd_path, "recoverable": True})
+    except PermissionError:
+        errors.append({"code": "PERMISSION_DENIED", "message": f"permission denied: {passwd_path}", "path": passwd_path, "recoverable": True})
+
+    # /etc/shadow checks - do NOT emit hashes
+    try:
+        for line in read_lines(shadow_path):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(":")
+            if len(parts) < 2:
+                continue
+            name = parts[0]
+            pw = parts[1]
+            if pw == "":
+                add_finding(findings, id="UA-003", severity="critical", title="Account with empty shadow password",
+                            evidence={"path": shadow_path, "observed": f"user={name} shadow password empty"},
+                            expected="no empty shadow passwords",
+                            actual=f"user={name} empty",
+                            recommendation="Lock account or set a strong password.")
+            # '!' or '*' or '! *' means locked/disabled - not a finding by itself
+    except FileNotFoundError:
+        errors.append({"code": "CONFIG_NOT_FOUND", "message": f"not found: {shadow_path}", "path": shadow_path, "recoverable": True})
+    except PermissionError:
+        errors.append({"code": "PERMISSION_DENIED", "message": f"permission denied: {shadow_path}", "path": shadow_path, "recoverable": True})
+
+    # /etc/login.defs basic policy
+    defs = {}
+    try:
+        for line in read_lines(login_defs_path):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) >= 2:
+                defs[parts[0]] = parts[1]
+        max_days = defs.get("PASS_MAX_DAYS")
+        min_days = defs.get("PASS_MIN_DAYS")
+        min_len = defs.get("PASS_MIN_LEN") or defs.get("PASS_MINLEN")
+        if max_days is not None:
+            try:
+                if int(max_days) > 365 or int(max_days) < 1:
+                    add_finding(findings, id="UA-004", severity="medium", title="PASS_MAX_DAYS policy is weak",
+                                evidence={"path": login_defs_path, "observed": f"PASS_MAX_DAYS {max_days}"},
+                                expected="PASS_MAX_DAYS between 1 and 365",
+                                actual=f"PASS_MAX_DAYS {max_days}",
+                                recommendation="Set PASS_MAX_DAYS to a reasonable value (e.g., 90-365) per policy.")
+            except ValueError:
+                pass
+        if min_days is not None:
+            try:
+                if int(min_days) < 1:
+                    add_finding(findings, id="UA-005", severity="low", title="PASS_MIN_DAYS is too low",
+                                evidence={"path": login_defs_path, "observed": f"PASS_MIN_DAYS {min_days}"},
+                                expected="PASS_MIN_DAYS >= 1",
+                                actual=f"PASS_MIN_DAYS {min_days}",
+                                recommendation="Set PASS_MIN_DAYS >= 1 to discourage rapid password cycling.")
+            except ValueError:
+                pass
+    except FileNotFoundError:
+        errors.append({"code": "CONFIG_NOT_FOUND", "message": f"not found: {login_defs_path}", "path": login_defs_path, "recoverable": True})
+    except PermissionError:
+        errors.append({"code": "PERMISSION_DENIED", "message": f"permission denied: {login_defs_path}", "path": login_defs_path, "recoverable": True})
+
+    status = "ok"
+    has_fatal = any(not e.get("recoverable", False) for e in errors)
+    if has_fatal:
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "user-auth", "module_version": "0.1.0", "status": status,
+          "started_at": started_at, "finished_at": now_iso(), "findings": findings, "errors": errors})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

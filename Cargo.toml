@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/grass-cli",
+  "crates/grass-core",
+  "crates/grass-module-api",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["grass contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+walkdir = "2"
+
+grass-module-api = { path = "crates/grass-module-api" }
+grass-core = { path = "crates/grass-core" }

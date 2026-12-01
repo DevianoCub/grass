@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.DS_Store
+.idea/
+.vscode/
+*.log
+/report.json
+/audit.log
+.env
+.env.*
+!.env.example

@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "id": "fs-permissions",
+  "version": "0.1.0",
+  "name": "Filesystem Permissions Audit",
+  "description": "Checks critical file permissions, SUID/SGID, and world-writable paths",
+  "type": "audit",
+  "entrypoint": "./bin/fs-permissions",
+  "supported_targets": [
+    { "os": "linux", "distro": "ubuntu", "versions": ["24.04"], "roles": ["desktop", "server"] }
+  ],
+  "privileges": {
+    "required": false,
+    "mode": "unprivileged",
+    "capabilities": [],
+    "paths_read": ["/etc/passwd", "/etc/shadow", "/etc/ssh"],
+    "paths_write": [],
+    "commands": []
+  },
+  "timeout_ms": 30000,
+  "tags": ["filesystem", "permissions", "audit"]
+}

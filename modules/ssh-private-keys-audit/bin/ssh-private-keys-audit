@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+import base64
+import json
+import os
+import stat
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["ssh", "keys"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def is_private_key(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            head = f.read(4096)
+    except Exception:
+        return False, None
+    if "-----BEGIN" in head and "PRIVATE KEY-----" in head:
+        return True, head
+    return False, None
+
+
+def parse_openssh_cipher(head):
+    # New OpenSSH format: base64 payload starts with openssh-key-v1\0
+    try:
+        lines = []
+        in_block = False
+        for line in head.splitlines():
+            if line.startswith("-----BEGIN OPENSSH PRIVATE KEY-----"):
+                in_block = True
+                continue
+            if line.startswith("-----END OPENSSH PRIVATE KEY-----"):
+                break
+            if in_block:
+                lines.append(line.strip())
+        if not lines:
+            return None
+        blob = base64.b64decode("".join(lines))
+        magic = b"openssh-key-v1\x00"
+        if not blob.startswith(magic):
+            return None
+        rest = blob[len(magic):]
+
+        def read_string(buf):
+            if len(buf) < 4:
+                return None, buf
+            n = int.from_bytes(buf[:4], "big")
+            if len(buf) < 4 + n:
+                return None, buf
+            return buf[4:4 + n], buf[4 + n:]
+
+        cipher, rest = read_string(rest)
+        if cipher is None:
+            return None
+        return cipher.decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+
+
+def is_encrypted(head):
+    upper = head.upper()
+    if "PROC-TYPE: 4,ENCRYPTED" in upper:
+        return True
+    if "DEK-INFO:" in upper:
+        return True
+    if "-----BEGIN OPENSSH PRIVATE KEY-----" in head:
+        cipher = parse_openssh_cipher(head)
+        if cipher is None:
+            return None  # unknown
+        return cipher != "none"
+    # PEM RSA/EC/DSA old format without ENCRYPTED headers is usually unencrypted
+    if "-----BEGIN" in head and "PRIVATE KEY-----" in head:
+        return False
+    return None
+
+
+def walk_limited(root, max_depth, max_entries, exclude_paths):
+    count = 0
+    root = os.path.abspath(root)
+    if not os.path.exists(root):
+        return
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        rel = os.path.relpath(dirpath, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        if depth > max_depth:
+            dirnames[:] = []
+            continue
+        pruned = []
+        for d in dirnames:
+            full = os.path.abspath(os.path.join(dirpath, d))
+            if any(full == ex or full.startswith(ex + os.sep) for ex in exclude_paths):
+                continue
+            pruned.append(d)
+        dirnames[:] = pruned
+        for name in filenames:
+            full = os.path.abspath(os.path.join(dirpath, name))
+            if any(full == ex or full.startswith(ex + os.sep) for ex in exclude_paths):
+                continue
+            count += 1
+            if count > max_entries:
+                return
+            yield full
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "ssh-private-keys-audit", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    paths = config.get("paths", ["/etc/ssh", "/home", "/root/.ssh"])
+    exclude_paths = [os.path.abspath(p) for p in config.get("exclude_paths", [])]
+    max_depth = int(config.get("max_depth", 4))
+    max_entries = int(config.get("max_entries", 10000))
+    allow_unencrypted = set(config.get("allow_unencrypted", []))
+
+    findings = []
+    errors = []
+    checked = 0
+
+    for root in paths:
+        for full in walk_limited(root, max_depth=max_depth, max_entries=max_entries, exclude_paths=exclude_paths) or []:
+            try:
+                st = os.lstat(full)
+            except PermissionError:
+                continue
+            except Exception:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            # Heuristic: typical key names or content check
+            name = os.path.basename(full)
+            likely = name.startswith("id_") or name.endswith(".pem") or name.endswith("key") or "ssh_host_" in name
+            if not likely and name not in ("authorized_keys", "known_hosts", "config"):
+                # still check content lightly for non-obvious names
+                pass
+            is_key, head = is_private_key(full)
+            if not is_key:
+                continue
+            checked += 1
+
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o077:
+                add_finding(findings, id="SK-001", severity="high", title="SSH private key permissions are too open",
+                            description="Private keys should be readable only by owner.",
+                            evidence={"path": full, "observed": f"mode={oct(mode)} uid={st.st_uid} gid={st.st_gid}"},
+                            expected="mode 0600 or stricter",
+                            actual=f"mode={oct(mode)}",
+                            recommendation=f"Set permissions to 0600 on {full}.")
+
+            encrypted = is_encrypted(head)
+            if encrypted is False and full not in allow_unencrypted:
+                # host keys in /etc/ssh are usually unencrypted; lower severity
+                sev = "medium" if full.startswith("/etc/ssh/ssh_host_") else "high"
+                add_finding(findings, id="SK-002", severity=sev, title="SSH private key appears unencrypted",
+                            description="Unencrypted private keys are easier to abuse if stolen.",
+                            evidence={"path": full, "observed": "encryption=none/absent"},
+                            expected="encrypted private key (unless intentionally exempted)",
+                            actual="unencrypted or no encryption header detected",
+                            recommendation="Protect key with passphrase or document exemption in profile config.")
+            elif encrypted is None:
+                errors.append({"code": "KEY_FORMAT_UNKNOWN", "message": f"could not determine encryption for {full}", "path": full, "recoverable": True})
+
+    status = "ok"
+    if any(not e.get("recoverable", False) for e in errors):
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "ssh-private-keys-audit", "module_version": "0.1.0",
+          "status": status, "started_at": started_at, "finished_at": now_iso(),
+          "findings": findings, "errors": errors})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

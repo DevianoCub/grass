@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["firewall", "network"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def run_cmd(cmd, timeout=10):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except FileNotFoundError:
+        return 127, "not found"
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    except Exception as e:
+        return 1, str(e)
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "firewall-audit", "module_version": "0.1.0", "status": "error",
+              "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    required = bool(config.get("required", True))
+    findings = []
+    errors = []
+
+    ufw = shutil.which("ufw")
+    nft = shutil.which("nft")
+    firewalld = shutil.which("firewall-cmd")
+
+    detected = []
+    active_backend = None
+    details = {}
+
+    if ufw:
+        rc, out = run_cmd(["ufw", "status"])
+        details["ufw"] = {"rc": rc, "output": out.strip()[:2000]}
+        detected.append("ufw")
+        if rc == 0 and "status: active" in out.lower():
+            active_backend = "ufw"
+        elif rc != 0:
+            errors.append({"code": "UFW_STATUS_ERROR", "message": f"ufw status failed: rc={rc}", "path": ufw, "recoverable": True})
+
+    if nft:
+        rc, out = run_cmd(["nft", "list", "ruleset"])
+        details["nft"] = {"rc": rc, "output_len": len(out)}
+        detected.append("nft")
+        if rc == 0 and out.strip():
+            # If nft has rules, consider it active; coarse heuristic
+            active_backend = active_backend or "nft"
+        elif rc != 0:
+            errors.append({"code": "NFT_STATUS_ERROR", "message": f"nft list ruleset failed: rc={rc}", "path": nft, "recoverable": True})
+
+    if firewalld:
+        rc, out = run_cmd(["firewall-cmd", "--state"])
+        details["firewalld"] = {"rc": rc, "output": out.strip()[:500]}
+        detected.append("firewalld")
+        if rc == 0 and "running" in out.lower():
+            active_backend = active_backend or "firewalld"
+
+    if not detected:
+        sev = "high" if required else "medium"
+        add_finding(findings, id="FW-001", severity=sev, title="No supported firewall backend detected",
+                    description="No ufw/nft/firewalld binary found.",
+                    evidence={"observed": "no firewall backend detected"},
+                    expected="a firewall backend installed and active",
+                    actual="none detected",
+                    recommendation="Install and enable a firewall (ufw/nftables/firewalld) according to system policy.")
+    elif not active_backend:
+        sev = "high" if required else "medium"
+        add_finding(findings, id="FW-002", severity=sev, title="Firewall backend detected but not active",
+                    description="A firewall tool is installed but does not appear active.",
+                    evidence={"observed": f"detected={detected}, active=None"},
+                    expected="active firewall",
+                    actual=f"detected={detected}",
+                    recommendation="Enable and configure the firewall with an appropriate default-deny policy.")
+
+    status = "ok"
+    if any(not e.get("recoverable", False) for e in errors):
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "firewall-audit", "module_version": "0.1.0", "status": status,
+          "started_at": started_at, "finished_at": now_iso(), "findings": findings, "errors": errors})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

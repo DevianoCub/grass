@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "id": "firewall-audit",
+  "version": "0.1.0",
+  "name": "Firewall Audit",
+  "description": "Checks firewall backend presence, status, and risky inbound rules",
+  "type": "audit",
+  "entrypoint": "./bin/firewall-audit",
+  "supported_targets": [
+    { "os": "linux", "distro": "ubuntu", "versions": ["24.04"], "roles": ["desktop", "server"] }
+  ],
+  "privileges": {
+    "required": false,
+    "mode": "unprivileged",
+    "capabilities": [],
+    "paths_read": [],
+    "paths_write": [],
+    "commands": ["ufw", "nft", "firewall-cmd"]
+  },
+  "timeout_ms": 30000,
+  "tags": ["firewall", "network", "audit"]
+}

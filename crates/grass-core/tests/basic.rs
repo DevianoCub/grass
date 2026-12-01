@@ -1,0 +1,122 @@
+use grass_core::{discover_modules, run_scan, Profile, ScanOptions};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn tmp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("grass-test-{name}-{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn loads_profile() {
+    let dir = tmp_dir("profile");
+    let path = dir.join("desktop.toml");
+    fs::write(
+        &path,
+        r#"
+profile = "desktop-baseline"
+target_role = "desktop"
+target_os = "linux"
+
+[modules.ssh-audit]
+enabled = true
+required = false
+"#,
+    )
+    .unwrap();
+    let p = Profile::load(&path).unwrap();
+    assert_eq!(p.profile, "desktop-baseline");
+    assert_eq!(p.target_role, "desktop");
+    assert!(p.modules.get("ssh-audit").unwrap().enabled);
+}
+
+#[test]
+fn discovers_module_manifest() {
+    let dir = tmp_dir("modules");
+    let mdir = dir.join("demo");
+    fs::create_dir_all(&mdir).unwrap();
+    fs::write(
+        mdir.join("manifest.json"),
+        r#"{
+  "contract_version":"1.0",
+  "id":"demo",
+  "version":"0.1.0",
+  "name":"Demo",
+  "description":"demo",
+  "type":"audit",
+  "entrypoint":"./bin/demo.sh",
+  "supported_targets":[{"os":"linux"}],
+  "timeout_ms":1000
+}"#,
+    )
+    .unwrap();
+    let modules = discover_modules(&dir).unwrap();
+    assert_eq!(modules.len(), 1);
+    assert_eq!(modules[0].manifest.id, "demo");
+}
+
+#[test]
+fn run_scan_with_fake_module() {
+    let root = tmp_dir("scan");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("demo");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::write(
+        mdir.join("manifest.json"),
+        r#"{
+  "contract_version":"1.0",
+  "id":"demo",
+  "version":"0.1.0",
+  "name":"Demo",
+  "description":"demo",
+  "type":"audit",
+  "entrypoint":"./bin/demo.sh",
+  "supported_targets":[{"os":"linux"}],
+  "timeout_ms":5000
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        mdir.join("bin/demo.sh"),
+        r#"#!/usr/bin/env bash
+cat >/dev/null || true
+echo '{"contract_version":"1.0","module_id":"demo","module_version":"0.1.0","status":"ok","findings":[],"errors":[]}'
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(mdir.join("bin/demo.sh")).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(mdir.join("bin/demo.sh"), perms).unwrap();
+    }
+
+    let profile_path = root.join("profile.toml");
+    fs::write(
+        &profile_path,
+        r#"
+profile = "test"
+target_role = "desktop"
+target_os = "linux"
+"#,
+    )
+    .unwrap();
+
+    let report = run_scan(ScanOptions {
+        profile_path: &profile_path,
+        modules_dir: &modules_dir,
+        audit_log_path: None,
+    })
+    .unwrap();
+
+    assert_eq!(report.summary.total_modules, 1);
+    assert_eq!(report.summary.ok, 1);
+    assert_eq!(report.summary.error, 0);
+}

@@ -1,0 +1,145 @@
+use crate::config::Profile;
+use crate::registry::discover_modules;
+use crate::report::{ModuleReport, ScanReport};
+use anyhow::Context;
+use grass_module_api::{Limits, Mode, ModuleInput, ModuleStatus, Target, CONTRACT_VERSION};
+use serde_json::json;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct ScanOptions<'a> {
+    pub profile_path: &'a Path,
+    pub modules_dir: &'a Path,
+    pub audit_log_path: Option<&'a Path>,
+}
+
+pub fn run_scan(opts: ScanOptions<'_>) -> anyhow::Result<ScanReport> {
+    let profile = Profile::load(opts.profile_path)
+        .with_context(|| format!("failed to load profile {}", opts.profile_path.display()))?;
+    let modules = discover_modules(opts.modules_dir)
+        .with_context(|| format!("failed to discover modules in {}", opts.modules_dir.display()))?;
+
+    let mut reports = Vec::new();
+    for m in modules {
+        let module_cfg = profile.modules.get(&m.manifest.id);
+        let enabled = module_cfg.map(|c| c.enabled).unwrap_or(true);
+        if !enabled {
+            let report = ModuleReport {
+                module_id: m.manifest.id,
+                module_version: m.manifest.version,
+                status: ModuleStatus::Skipped,
+                findings: Vec::new(),
+                errors: Vec::new(),
+                duration_ms: 0,
+            };
+            write_audit_log(opts.audit_log_path, &profile.profile, &report);
+            reports.push(report);
+            continue;
+        }
+
+        let config = module_cfg
+            .and_then(|c| {
+                if c.config.is_null() {
+                    None
+                } else {
+                    Some(c.config.clone())
+                }
+            })
+            .unwrap_or_else(|| serde_json::json!({}));
+
+        let input = ModuleInput {
+            contract_version: CONTRACT_VERSION.to_string(),
+            module_id: m.manifest.id.clone(),
+            mode: Mode::Check,
+            target: Target {
+                os: profile
+                    .target_os
+                    .clone()
+                    .unwrap_or_else(|| "linux".to_string()),
+                distro: profile.target_distro.clone(),
+                version: profile.target_version.clone(),
+                role: if profile.target_role.is_empty() {
+                    None
+                } else {
+                    Some(profile.target_role.clone())
+                },
+                profile: if profile.profile.is_empty() {
+                    None
+                } else {
+                    Some(profile.profile.clone())
+                },
+            },
+            config,
+            limits: Limits {
+                timeout_ms: m.manifest.timeout_ms,
+                max_output_bytes: 1_048_576,
+            },
+        };
+
+        let exec = crate::runner::run_module(
+            &m.manifest,
+            &m.module_dir,
+            &input,
+            m.manifest.timeout_ms,
+            1_048_576,
+        );
+
+        let (findings, mut errors, mut status) = match exec.output {
+            Some(out) => (out.findings, out.errors, out.status),
+            None => (Vec::new(), Vec::new(), ModuleStatus::Error),
+        };
+        errors.extend(exec.errors);
+
+        let has_non_recoverable = errors.iter().any(|e| !e.recoverable);
+        let has_recoverable = errors.iter().any(|e| e.recoverable);
+        if has_non_recoverable {
+            status = ModuleStatus::Error;
+        } else if has_recoverable && matches!(status, ModuleStatus::Ok) {
+            status = ModuleStatus::Warning;
+        }
+
+        let report = ModuleReport {
+            module_id: m.manifest.id,
+            module_version: m.manifest.version,
+            status,
+            findings,
+            errors,
+            duration_ms: exec.duration_ms,
+        };
+        write_audit_log(opts.audit_log_path, &profile.profile, &report);
+        reports.push(report);
+    }
+
+    Ok(ScanReport::from_modules(
+        if profile.profile.is_empty() {
+            opts.profile_path.display().to_string()
+        } else {
+            profile.profile
+        },
+        profile.target_role,
+        reports,
+    ))
+}
+
+fn write_audit_log(path: Option<&Path>, profile: &str, report: &ModuleReport) {
+    let Some(path) = path else { return };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let event = json!({
+        "ts_ms": ts_ms,
+        "profile": profile,
+        "module_id": report.module_id,
+        "module_version": report.module_version,
+        "status": report.status,
+        "duration_ms": report.duration_ms,
+        "findings": report.findings.len(),
+        "errors": report.errors.len(),
+    });
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", event);
+    }
+}

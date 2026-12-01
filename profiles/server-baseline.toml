@@ -1,0 +1,41 @@
+profile = "server-baseline"
+target_role = "server"
+target_os = "linux"
+target_distro = "ubuntu"
+
+[modules.ssh-audit]
+enabled = true
+required = true
+
+[modules.ssh-audit.config]
+sshd_config_path = "/etc/ssh/sshd_config"
+permit_root_login = "no"
+password_authentication = "no"
+
+[modules.fs-permissions]
+enabled = true
+required = true
+
+[modules.fs-permissions.config]
+paths = ["/etc/passwd", "/etc/shadow", "/etc/ssh", "/etc/sudoers"]
+
+[modules.user-auth]
+enabled = true
+required = true
+
+[modules.user-auth.config]
+
+[modules.firewall-audit]
+enabled = true
+required = true
+
+[modules.firewall-audit.config]
+required = true
+allowed_inbound_ports = [22, 80, 443]
+
+[modules.ssh-private-keys-audit]
+enabled = true
+required = false
+
+[modules.ssh-private-keys-audit.config]
+paths = ["/etc/ssh", "/home", "/root/.ssh"]
