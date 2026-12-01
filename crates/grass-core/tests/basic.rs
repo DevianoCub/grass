@@ -1,6 +1,8 @@
 use grass_core::{discover_modules, run_scan, Profile, ScanOptions};
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn tmp_dir(name: &str) -> PathBuf {
@@ -119,4 +121,48 @@ target_os = "linux"
     assert_eq!(report.summary.total_modules, 1);
     assert_eq!(report.summary.ok, 1);
     assert_eq!(report.summary.error, 0);
+}
+
+#[test]
+fn ssh_private_keys_audit_detects_insecure_fixture() {
+    let root = tmp_dir("sshkeys");
+    let key_path = root.join("id_rsa");
+    fs::write(
+        &key_path,
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIBogIBAAJBALfake\n-----END RSA PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&key_path).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&key_path, perms).unwrap();
+    }
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = repo_root.join("modules/ssh-private-keys-audit/bin/ssh-private-keys-audit");
+    let input = serde_json::json!({
+        "contract_version":"1.0",
+        "module_id":"ssh-private-keys-audit",
+        "mode":"check",
+        "target":{"os":"linux","role":"desktop","profile":"desktop-baseline"},
+        "config":{"paths":[root.to_string_lossy()], "max_depth":2, "max_entries":100},
+        "limits":{"timeout_ms":30000,"max_output_bytes":1048576}
+    });
+
+    let mut child = Command::new(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "warning");
+    let findings = v["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["id"] == "SK-001"));
+    assert!(findings.iter().any(|f| f["id"] == "SK-002"));
 }

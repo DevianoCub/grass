@@ -166,7 +166,9 @@ def main():
         if not os.path.exists(root):
             continue
         examples = []
+        shell_examples = []
         total = 0
+        shell_total = 0
         for full in walk_limited(root, max_depth=max_depth, max_entries=max_entries, exclude_paths=exclude_paths) or []:
             try:
                 st = os.lstat(full)
@@ -175,8 +177,26 @@ def main():
             mode = st.st_mode
             if stat.S_ISREG(mode) and (mode & (stat.S_ISUID | stat.S_ISGID)):
                 total += 1
+                item = {"path": full, "mode": oct(stat.S_IMODE(mode)), "uid": st.st_uid, "gid": st.st_gid}
                 if len(examples) < suid_example_limit:
-                    examples.append({"path": full, "mode": oct(stat.S_IMODE(mode)), "uid": st.st_uid, "gid": st.st_gid})
+                    examples.append(item)
+                if full.endswith(".sh"):
+                    shell_total += 1
+                    if len(shell_examples) < suid_example_limit:
+                        shell_examples.append(item)
+        if shell_total:
+            add_finding(
+                findings,
+                id="FSP-SUID-SH",
+                severity="high",
+                title=f"SUID/SGID shell scripts found under {root}",
+                description="SUID/SGID shell scripts are especially dangerous and often exploitable.",
+                evidence={"root": root, "count": shell_total, "examples": shell_examples},
+                expected="no SUID/SGID shell scripts",
+                actual=f"{shell_total} SUID/SGID shell scripts found",
+                recommendation="Remove SUID/SGID bits from shell scripts; use a compiled wrapper or redesign privilege model.",
+                tags=["filesystem", "permissions", "suid", "shell"],
+            )
         if total:
             add_finding(
                 findings,
