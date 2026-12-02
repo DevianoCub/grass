@@ -1,14 +1,22 @@
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
     Json, Router,
 };
 use clap::Parser;
 use grass_core::{discover_modules, run_scan, ScanOptions, ScanReport};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::RwLock;
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
@@ -40,6 +48,7 @@ struct Args {
 struct AppState {
     args: Arc<Args>,
     latest: Arc<RwLock<Option<ScanReport>>>,
+    running: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,14 +93,16 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         args: args.clone(),
         latest: Arc::new(RwLock::new(None)),
+        running: Arc::new(AtomicBool::new(false)),
     };
 
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/modules", get(modules))
         .route("/api/profiles", get(profiles))
+        .route("/api/scans", get(list_scans).post(run_scan_api))
         .route("/api/scans/latest", get(latest_scan))
-        .route("/api/scans", post(run_scan_api))
+        .route("/api/scans/:id", get(get_scan))
         .route("/api/audit-log", get(audit_log))
         .nest_service("/", ServeDir::new(&args.static_dir))
         .with_state(state)
@@ -103,8 +114,8 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status":"ok"}))
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({"status":"ok", "running": state.running.load(Ordering::SeqCst)}))
 }
 
 async fn modules(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
@@ -156,9 +167,36 @@ async fn latest_scan(State(state): State<AppState>) -> Result<Json<serde_json::V
     }
 }
 
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 async fn run_scan_api(
     State(state): State<AppState>,
     Json(req): Json<ScanRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if state
+        .running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(Json(serde_json::json!({
+            "error": "scan already running",
+            "running": true
+        })));
+    }
+
+    let result = run_scan_inner(&state, req).await;
+    state.running.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn run_scan_inner(
+    state: &AppState,
+    req: ScanRequest,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let profile_path = if PathBuf::from(&req.profile).is_absolute() {
         PathBuf::from(&req.profile)
@@ -186,11 +224,63 @@ async fn run_scan_api(
         audit_log_path: audit_log.as_deref(),
     })?;
 
+    let id = format!("{}", now_ms());
+    let history_path = state.args.reports_dir.join(format!("scan-{id}.json"));
     let report_path = state.args.reports_dir.join("latest-report.json");
-    std::fs::write(&report_path, serde_json::to_string_pretty(&report)?)?;
+    let payload = serde_json::to_string_pretty(&report)?;
+    std::fs::write(&history_path, &payload)?;
+    std::fs::write(&report_path, &payload)?;
 
     *state.latest.write().await = Some(report.clone());
-    Ok(Json(serde_json::json!({"report": report, "saved_to": report_path})))
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "report": report,
+        "saved_to": report_path,
+        "history_path": history_path
+    })))
+}
+
+async fn list_scans(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+    let mut scans = Vec::new();
+    if state.args.reports_dir.exists() {
+        for entry in std::fs::read_dir(&state.args.reports_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            if !(name.starts_with("scan-") && name.ends_with(".json")) {
+                continue;
+            }
+            let id = name.trim_start_matches("scan-").trim_end_matches(".json").to_string();
+            let content = std::fs::read_to_string(&path).ok();
+            let report: Option<ScanReport> = content.as_deref().and_then(|c| serde_json::from_str(c).ok());
+            scans.push(serde_json::json!({
+                "id": id,
+                "path": path,
+                "profile": report.as_ref().map(|r| r.profile.clone()),
+                "target_role": report.as_ref().map(|r| r.target_role.clone()),
+                "summary": report.as_ref().map(|r| r.summary.clone()),
+            }));
+        }
+    }
+    scans.sort_by(|a, b| b["id"].as_str().cmp(&a["id"].as_str()));
+    Ok(Json(serde_json::json!({"scans": scans})))
+}
+
+async fn get_scan(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let safe_id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
+    if safe_id.is_empty() {
+        return Ok(Json(serde_json::json!({"error":"invalid id","report":null})));
+    }
+    let path = state.args.reports_dir.join(format!("scan-{safe_id}.json"));
+    if !path.exists() {
+        return Ok(Json(serde_json::json!({"error":"not found","report":null})));
+    }
+    let content = std::fs::read_to_string(path)?;
+    let report: ScanReport = serde_json::from_str(&content)?;
+    Ok(Json(serde_json::json!({"id": safe_id, "report": report})))
 }
 
 #[derive(Debug, Deserialize)]

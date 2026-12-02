@@ -3,6 +3,7 @@ const state = {
   modules: [],
   profiles: [],
   audit: [],
+  scans: [],
   selectedFinding: null,
 };
 
@@ -198,6 +199,18 @@ async function loadAudit() {
   renderAudit();
 }
 
+async function loadHistory() {
+  const data = await api('/api/scans');
+  state.scans = data.scans || [];
+  const sel = $('#history-select');
+  const current = sel.value || 'latest';
+  sel.innerHTML = '<option value="latest">latest</option>' + state.scans.map(s => {
+    const label = `${s.id} — ${s.profile || '?'} (${s.summary?.findings_total ?? 0} findings)`;
+    return `<option value="${esc(s.id)}">${esc(label)}</option>`;
+  }).join('');
+  if ([...sel.options].some(o => o.value === current)) sel.value = current;
+}
+
 async function runScan() {
   const btn = $('#run-scan');
   btn.disabled = true;
@@ -205,10 +218,15 @@ async function runScan() {
   try {
     const profile = $('#profile-select').value;
     const data = await api('/api/scans', { method: 'POST', body: JSON.stringify({ profile }) });
+    if (data.running) {
+      toast('Scan already running');
+      return;
+    }
     state.report = data.report;
     renderSummary();
     renderFindings();
-    await loadAudit();
+    await Promise.all([loadAudit(), loadHistory()]);
+    if (data.id) $('#history-select').value = data.id;
     toast('Scan completed');
   } catch (e) {
     toast(`Scan failed: ${e.message}`);
@@ -218,22 +236,35 @@ async function runScan() {
   }
 }
 
+async function loadSelectedScan() {
+  const id = $('#history-select').value;
+  if (!id || id === 'latest') {
+    await loadLatest();
+    return;
+  }
+  const data = await api(`/api/scans/${encodeURIComponent(id)}`);
+  state.report = data.report;
+  renderSummary();
+  renderFindings();
+}
+
 async function init() {
   $$('.nav-item').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#run-scan').addEventListener('click', runScan);
   $('#finding-search').addEventListener('input', renderFindings);
   $('#severity-filter').addEventListener('change', renderFindings);
+  $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
 
   try {
-    await api('/api/health');
-    $('#api-status').textContent = 'online';
+    const h = await api('/api/health');
+    $('#api-status').textContent = h.running ? 'online (scan running)' : 'online';
     $('#api-status').style.color = 'var(--ok)';
   } catch {
     $('#api-status').textContent = 'offline';
     $('#api-status').style.color = 'var(--err)';
   }
 
-  await Promise.all([loadProfiles(), loadModules(), loadLatest(), loadAudit()]);
+  await Promise.all([loadProfiles(), loadModules(), loadLatest(), loadAudit(), loadHistory()]);
   renderSummary();
   renderFindings();
 }
