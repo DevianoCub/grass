@@ -5,6 +5,7 @@ const state = {
   audit: [],
   scans: [],
   selectedFinding: null,
+  pollTimer: null,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -24,6 +25,37 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.remove('hidden');
   setTimeout(() => t.classList.add('hidden'), 2500);
+}
+
+function setRunningUi(running) {
+  const btn = $('#run-scan');
+  btn.disabled = running;
+  btn.textContent = running ? 'Running...' : 'Run scan';
+  $('#api-status').textContent = running ? 'online (scan running)' : 'online';
+  $('#api-status').style.color = 'var(--ok)';
+}
+
+async function pollStatus() {
+  try {
+    const s = await api('/api/scans/status');
+    setRunningUi(!!s.running);
+    if (!s.running) {
+      stopPolling();
+      await Promise.all([loadLatest(), loadAudit(), loadHistory()]);
+    }
+  } catch (_) {}
+}
+
+function startPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(pollStatus, 2000);
+}
+
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
 }
 
 async function api(path, opts = {}) {
@@ -212,9 +244,8 @@ async function loadHistory() {
 }
 
 async function runScan() {
-  const btn = $('#run-scan');
-  btn.disabled = true;
-  btn.textContent = 'Running...';
+  setRunningUi(true);
+  startPolling();
   try {
     const profile = $('#profile-select').value;
     const data = await api('/api/scans', { method: 'POST', body: JSON.stringify({ profile }) });
@@ -231,8 +262,8 @@ async function runScan() {
   } catch (e) {
     toast(`Scan failed: ${e.message}`);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Run scan';
+    stopPolling();
+    setRunningUi(false);
   }
 }
 
@@ -256,9 +287,10 @@ async function init() {
   $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
 
   try {
-    const h = await api('/api/health');
-    $('#api-status').textContent = h.running ? 'online (scan running)' : 'online';
-    $('#api-status').style.color = 'var(--ok)';
+    await api('/api/health');
+    const s = await api('/api/scans/status');
+    setRunningUi(!!s.running);
+    if (s.running) startPolling();
   } catch {
     $('#api-status').textContent = 'offline';
     $('#api-status').style.color = 'var(--err)';

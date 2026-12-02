@@ -42,6 +42,19 @@ struct Args {
     /// Static frontend directory
     #[arg(long, default_value = "crates/grass-web/static")]
     static_dir: PathBuf,
+
+    /// Optional API token. If set, /api/* requests require Authorization: Bearer <token>
+    #[arg(long)]
+    token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct ScanStatus {
+    running: bool,
+    started_at_ms: Option<u128>,
+    finished_at_ms: Option<u128>,
+    profile: Option<String>,
+    last_error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -49,6 +62,7 @@ struct AppState {
     args: Arc<Args>,
     latest: Arc<RwLock<Option<ScanReport>>>,
     running: Arc<AtomicBool>,
+    status: Arc<RwLock<ScanStatus>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +99,28 @@ impl IntoResponse for AppError {
     }
 }
 
+async fn auth_middleware(
+    State(state): State<AppState>,
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(expected) = state.args.token.as_deref() else {
+        return next.run(req).await;
+    };
+    let provided = req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .or_else(|| req.headers().get("x-grass-token").and_then(|v| v.to_str().ok()));
+    if provided == Some(expected) {
+        next.run(req).await
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(ApiError { error: "unauthorized".to_string() })).into_response()
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Arc::new(Args::parse());
@@ -94,16 +130,22 @@ async fn main() -> anyhow::Result<()> {
         args: args.clone(),
         latest: Arc::new(RwLock::new(None)),
         running: Arc::new(AtomicBool::new(false)),
+        status: Arc::new(RwLock::new(ScanStatus::default())),
     };
 
-    let app = Router::new()
+    let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/modules", get(modules))
         .route("/api/profiles", get(profiles))
         .route("/api/scans", get(list_scans).post(run_scan_api))
         .route("/api/scans/latest", get(latest_scan))
+        .route("/api/scans/status", get(scan_status))
         .route("/api/scans/:id", get(get_scan))
         .route("/api/audit-log", get(audit_log))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth_middleware));
+
+    let app = Router::new()
+        .merge(api)
         .nest_service("/", ServeDir::new(&args.static_dir))
         .with_state(state)
         .layer(CorsLayer::permissive());
@@ -167,6 +209,10 @@ async fn latest_scan(State(state): State<AppState>) -> Result<Json<serde_json::V
     }
 }
 
+async fn scan_status(State(state): State<AppState>) -> Json<ScanStatus> {
+    Json(state.status.read().await.clone())
+}
+
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -189,8 +235,29 @@ async fn run_scan_api(
         })));
     }
 
+    {
+        let mut s = state.status.write().await;
+        *s = ScanStatus {
+            running: true,
+            started_at_ms: Some(now_ms()),
+            finished_at_ms: None,
+            profile: Some(req.profile.clone()),
+            last_error: None,
+        };
+    }
+
     let result = run_scan_inner(&state, req).await;
     state.running.store(false, Ordering::SeqCst);
+    {
+        let mut s = state.status.write().await;
+        s.running = false;
+        s.finished_at_ms = Some(now_ms());
+        if let Err(ref e) = result {
+            s.last_error = Some(format!("{:#}", e.0));
+        } else {
+            s.last_error = None;
+        }
+    }
     result
 }
 
