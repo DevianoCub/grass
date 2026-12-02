@@ -27,18 +27,24 @@ function toast(msg) {
   setTimeout(() => t.classList.add('hidden'), 2500);
 }
 
-function setRunningUi(running) {
+function setRunningUi(running, status = null) {
   const btn = $('#run-scan');
   btn.disabled = running;
-  btn.textContent = running ? 'Running...' : 'Run scan';
-  $('#api-status').textContent = running ? 'online (scan running)' : 'online';
+  if (running && status) {
+    const mod = status.current_module ? `: ${status.current_module}` : '';
+    btn.textContent = `Running ${status.completed_modules}/${status.total_modules}${mod}`;
+    $('#api-status').textContent = `online (running ${status.completed_modules}/${status.total_modules})`;
+  } else {
+    btn.textContent = 'Run scan';
+    $('#api-status').textContent = 'online';
+  }
   $('#api-status').style.color = 'var(--ok)';
 }
 
 async function pollStatus() {
   try {
     const s = await api('/api/scans/status');
-    setRunningUi(!!s.running);
+    setRunningUi(!!s.running, s);
     if (!s.running) {
       stopPolling();
       await Promise.all([loadLatest(), loadAudit(), loadHistory()]);
@@ -289,7 +295,7 @@ async function init() {
   try {
     await api('/api/health');
     const s = await api('/api/scans/status');
-    setRunningUi(!!s.running);
+    setRunningUi(!!s.running, s);
     if (s.running) startPolling();
   } catch {
     $('#api-status').textContent = 'offline';

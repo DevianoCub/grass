@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
 };
 use clap::Parser;
-use grass_core::{discover_modules, run_scan, ScanOptions, ScanReport};
+use grass_core::{discover_modules, run_scan_with_progress, ScanEvent, ScanOptions, ScanReport};
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
@@ -54,6 +54,9 @@ struct ScanStatus {
     started_at_ms: Option<u128>,
     finished_at_ms: Option<u128>,
     profile: Option<String>,
+    current_module: Option<String>,
+    completed_modules: usize,
+    total_modules: usize,
     last_error: Option<String>,
 }
 
@@ -62,7 +65,7 @@ struct AppState {
     args: Arc<Args>,
     latest: Arc<RwLock<Option<ScanReport>>>,
     running: Arc<AtomicBool>,
-    status: Arc<RwLock<ScanStatus>>,
+    status: Arc<std::sync::RwLock<ScanStatus>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,7 +133,7 @@ async fn main() -> anyhow::Result<()> {
         args: args.clone(),
         latest: Arc::new(RwLock::new(None)),
         running: Arc::new(AtomicBool::new(false)),
-        status: Arc::new(RwLock::new(ScanStatus::default())),
+        status: Arc::new(std::sync::RwLock::new(ScanStatus::default())),
     };
 
     let api = Router::new()
@@ -210,7 +213,8 @@ async fn latest_scan(State(state): State<AppState>) -> Result<Json<serde_json::V
 }
 
 async fn scan_status(State(state): State<AppState>) -> Json<ScanStatus> {
-    Json(state.status.read().await.clone())
+    let s = state.status.read().unwrap_or_else(|e| e.into_inner()).clone();
+    Json(s)
 }
 
 fn now_ms() -> u128 {
@@ -218,6 +222,20 @@ fn now_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+fn resolve_under(base: &std::path::Path, user: &str) -> anyhow::Result<PathBuf> {
+    let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    let candidate = if std::path::Path::new(user).is_absolute() {
+        PathBuf::from(user)
+    } else {
+        base.join(user)
+    };
+    let resolved = candidate.canonicalize().unwrap_or(candidate);
+    if !resolved.starts_with(&base) {
+        anyhow::bail!("path escapes allowed directory");
+    }
+    Ok(resolved)
 }
 
 async fn run_scan_api(
@@ -236,12 +254,15 @@ async fn run_scan_api(
     }
 
     {
-        let mut s = state.status.write().await;
+        let mut s = state.status.write().unwrap_or_else(|e| e.into_inner());
         *s = ScanStatus {
             running: true,
             started_at_ms: Some(now_ms()),
             finished_at_ms: None,
             profile: Some(req.profile.clone()),
+            current_module: None,
+            completed_modules: 0,
+            total_modules: 0,
             last_error: None,
         };
     }
@@ -249,9 +270,10 @@ async fn run_scan_api(
     let result = run_scan_inner(&state, req).await;
     state.running.store(false, Ordering::SeqCst);
     {
-        let mut s = state.status.write().await;
+        let mut s = state.status.write().unwrap_or_else(|e| e.into_inner());
         s.running = false;
         s.finished_at_ms = Some(now_ms());
+        s.current_module = None;
         if let Err(ref e) = result {
             s.last_error = Some(format!("{:#}", e.0));
         } else {
@@ -265,31 +287,48 @@ async fn run_scan_inner(
     state: &AppState,
     req: ScanRequest,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let profile_path = if PathBuf::from(&req.profile).is_absolute() {
-        PathBuf::from(&req.profile)
+    let profile_name = if req.profile.ends_with(".toml") {
+        req.profile.clone()
     } else {
-        state.args.profiles_dir.join(&req.profile)
+        format!("{}.toml", req.profile)
     };
-    let profile_path = if profile_path.extension().is_none() {
-        profile_path.with_extension("toml")
-    } else {
-        profile_path
-    };
+    let profile_path = resolve_under(&state.args.profiles_dir, &profile_name)?;
 
-    let modules_dir = req
-        .modules_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| state.args.modules_dir.clone());
+    let modules_dir = if let Some(ref m) = req.modules_dir {
+        resolve_under(&state.args.modules_dir, m)?
+    } else {
+        state.args.modules_dir.clone()
+    };
     let audit_log = req
         .audit_log
         .map(PathBuf::from)
         .or_else(|| Some(state.args.reports_dir.join("audit.log.jsonl")));
 
-    let report = run_scan(ScanOptions {
-        profile_path: &profile_path,
-        modules_dir: &modules_dir,
-        audit_log_path: audit_log.as_deref(),
-    })?;
+    let status_ref = state.status.clone();
+    let report = run_scan_with_progress(
+        ScanOptions {
+            profile_path: &profile_path,
+            modules_dir: &modules_dir,
+            audit_log_path: audit_log.as_deref(),
+        },
+        |event| {
+            let mut s = status_ref.write().unwrap_or_else(|e| e.into_inner());
+            match event {
+                ScanEvent::ScanStarted { total_modules, .. } => {
+                    s.total_modules = total_modules;
+                }
+                ScanEvent::ModuleStarted { module_id, .. } => {
+                    s.current_module = Some(module_id);
+                }
+                ScanEvent::ModuleFinished { .. } => {
+                    s.completed_modules += 1;
+                }
+                ScanEvent::ScanFinished { .. } => {
+                    s.current_module = None;
+                }
+            }
+        },
+    )?;
 
     let id = format!("{}", now_ms());
     let history_path = state.args.reports_dir.join(format!("scan-{id}.json"));
@@ -307,7 +346,18 @@ async fn run_scan_inner(
     })))
 }
 
-async fn list_scans(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+#[derive(Debug, Deserialize)]
+struct ScansQuery {
+    #[serde(default = "default_limit")]
+    limit: usize,
+    #[serde(default)]
+    profile: Option<String>,
+}
+
+async fn list_scans(
+    State(state): State<AppState>,
+    Query(q): Query<ScansQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
     let mut scans = Vec::new();
     if state.args.reports_dir.exists() {
         for entry in std::fs::read_dir(&state.args.reports_dir)? {
@@ -320,16 +370,25 @@ async fn list_scans(State(state): State<AppState>) -> Result<Json<serde_json::Va
             let id = name.trim_start_matches("scan-").trim_end_matches(".json").to_string();
             let content = std::fs::read_to_string(&path).ok();
             let report: Option<ScanReport> = content.as_deref().and_then(|c| serde_json::from_str(c).ok());
+            let profile = report.as_ref().map(|r| r.profile.clone());
+            if let Some(ref p) = q.profile {
+                if profile.as_deref() != Some(p.as_str()) {
+                    continue;
+                }
+            }
             scans.push(serde_json::json!({
                 "id": id,
                 "path": path,
-                "profile": report.as_ref().map(|r| r.profile.clone()),
+                "profile": profile,
                 "target_role": report.as_ref().map(|r| r.target_role.clone()),
                 "summary": report.as_ref().map(|r| r.summary.clone()),
             }));
         }
     }
     scans.sort_by(|a, b| b["id"].as_str().cmp(&a["id"].as_str()));
+    if scans.len() > q.limit {
+        scans.truncate(q.limit);
+    }
     Ok(Json(serde_json::json!({"scans": scans})))
 }
 

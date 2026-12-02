@@ -1,6 +1,6 @@
 use crate::config::Profile;
 use crate::registry::discover_modules;
-use crate::report::{ModuleReport, ScanReport};
+use crate::report::{ModuleReport, ScanEvent, ScanReport};
 use anyhow::Context;
 use grass_module_api::{Limits, Mode, ModuleInput, ModuleStatus, Target, CONTRACT_VERSION};
 use serde_json::json;
@@ -16,13 +16,36 @@ pub struct ScanOptions<'a> {
 }
 
 pub fn run_scan(opts: ScanOptions<'_>) -> anyhow::Result<ScanReport> {
+    run_scan_with_progress(opts, |_| {})
+}
+
+pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
+    opts: ScanOptions<'_>,
+    mut on_event: F,
+) -> anyhow::Result<ScanReport> {
     let profile = Profile::load(opts.profile_path)
         .with_context(|| format!("failed to load profile {}", opts.profile_path.display()))?;
     let modules = discover_modules(opts.modules_dir)
         .with_context(|| format!("failed to discover modules in {}", opts.modules_dir.display()))?;
 
+    let profile_name = if profile.profile.is_empty() {
+        opts.profile_path.display().to_string()
+    } else {
+        profile.profile.clone()
+    };
+    on_event(ScanEvent::ScanStarted {
+        profile: profile_name.clone(),
+        total_modules: modules.len(),
+    });
+
     let mut reports = Vec::new();
-    for m in modules {
+    for (index, m) in modules.into_iter().enumerate() {
+        on_event(ScanEvent::ModuleStarted {
+            module_id: m.manifest.id.clone(),
+            index,
+            total: reports.capacity().max(index + 1),
+        });
+
         let module_cfg = profile.modules.get(&m.manifest.id);
         let enabled = module_cfg.map(|c| c.enabled).unwrap_or(true);
         if !enabled {
@@ -34,7 +57,14 @@ pub fn run_scan(opts: ScanOptions<'_>) -> anyhow::Result<ScanReport> {
                 errors: Vec::new(),
                 duration_ms: 0,
             };
-            write_audit_log(opts.audit_log_path, &profile.profile, &report);
+            write_audit_log(opts.audit_log_path, &profile_name, &report);
+            on_event(ScanEvent::ModuleFinished {
+                module_id: report.module_id.clone(),
+                status: report.status.clone(),
+                duration_ms: report.duration_ms,
+                findings: report.findings.len(),
+                errors: report.errors.len(),
+            });
             reports.push(report);
             continue;
         }
@@ -108,19 +138,24 @@ pub fn run_scan(opts: ScanOptions<'_>) -> anyhow::Result<ScanReport> {
             errors,
             duration_ms: exec.duration_ms,
         };
-        write_audit_log(opts.audit_log_path, &profile.profile, &report);
+        write_audit_log(opts.audit_log_path, &profile_name, &report);
+        on_event(ScanEvent::ModuleFinished {
+            module_id: report.module_id.clone(),
+            status: report.status.clone(),
+            duration_ms: report.duration_ms,
+            findings: report.findings.len(),
+            errors: report.errors.len(),
+        });
         reports.push(report);
     }
 
-    Ok(ScanReport::from_modules(
-        if profile.profile.is_empty() {
-            opts.profile_path.display().to_string()
-        } else {
-            profile.profile
-        },
-        profile.target_role,
-        reports,
-    ))
+    let report = ScanReport::from_modules(profile_name, profile.target_role, reports);
+    on_event(ScanEvent::ScanFinished {
+        total_modules: report.summary.total_modules,
+        findings_total: report.summary.findings_total,
+        errors: report.summary.error,
+    });
+    Ok(report)
 }
 
 fn write_audit_log(path: Option<&Path>, profile: &str, report: &ModuleReport) {

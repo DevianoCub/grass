@@ -137,3 +137,12 @@ fn status_key(s: &ModuleStatus) -> &'static str {
         ModuleStatus::Skipped => "SKIP",
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScanEvent {
+    ScanStarted { profile: String, total_modules: usize },
+    ModuleStarted { module_id: String, index: usize, total: usize },
+    ModuleFinished { module_id: String, status: ModuleStatus, duration_ms: u128, findings: usize, errors: usize },
+    ScanFinished { total_modules: usize, findings_total: usize, errors: usize },
+}
