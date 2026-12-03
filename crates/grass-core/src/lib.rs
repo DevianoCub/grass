@@ -3,6 +3,7 @@ pub mod config;
 pub mod registry;
 pub mod report;
 pub mod runner;
+pub mod validate;
 
 pub use audit::{run_scan, run_scan_with_progress, ScanOptions};
 pub use config::Profile;

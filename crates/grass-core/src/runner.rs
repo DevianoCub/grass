@@ -165,30 +165,19 @@ pub fn run_module(
 
     let output = match serde_json::from_slice::<ModuleOutput>(&stdout_bytes) {
         Ok(out) => {
-            if out.contract_version != grass_module_api::CONTRACT_VERSION {
-                errors.push(ModuleError {
-                    code: "OUTPUT_CONTRACT_VERSION".to_string(),
-                    message: format!(
-                        "unsupported contract_version: {}",
-                        out.contract_version
-                    ),
-                    path: None,
-                    recoverable: false,
-                });
-                None
-            } else if out.module_id != manifest.id {
-                errors.push(ModuleError {
-                    code: "OUTPUT_MODULE_ID_MISMATCH".to_string(),
-                    message: format!(
-                        "output module_id '{}' does not match manifest '{}'",
-                        out.module_id, manifest.id
-                    ),
-                    path: None,
-                    recoverable: false,
-                });
-                None
-            } else {
+            let validation_errors = crate::validate::validate_output(&out, &manifest.id);
+            if validation_errors.is_empty() {
                 Some(out)
+            } else {
+                for ve in validation_errors {
+                    errors.push(ModuleError {
+                        code: ve.code,
+                        message: ve.message,
+                        path: None,
+                        recoverable: false,
+                    });
+                }
+                None
             }
         }
         Err(e) => {

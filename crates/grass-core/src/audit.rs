@@ -23,6 +23,12 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
     opts: ScanOptions<'_>,
     mut on_event: F,
 ) -> anyhow::Result<ScanReport> {
+    let started_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let scan_id = format!("scan-{started_at_ms}");
+
     let profile = Profile::load(opts.profile_path)
         .with_context(|| format!("failed to load profile {}", opts.profile_path.display()))?;
     let modules = discover_modules(opts.modules_dir)
@@ -149,7 +155,18 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
         reports.push(report);
     }
 
-    let report = ScanReport::from_modules(profile_name, profile.target_role, reports);
+    let finished_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let report = ScanReport::from_modules(
+        profile_name,
+        profile.target_role,
+        reports,
+        scan_id,
+        started_at_ms,
+        finished_at_ms,
+    );
     on_event(ScanEvent::ScanFinished {
         total_modules: report.summary.total_modules,
         findings_total: report.summary.findings_total,

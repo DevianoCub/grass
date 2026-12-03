@@ -4,6 +4,14 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanReport {
+    #[serde(default)]
+    pub scan_id: String,
+    #[serde(default)]
+    pub started_at_ms: u128,
+    #[serde(default)]
+    pub finished_at_ms: u128,
+    #[serde(default)]
+    pub core_version: String,
     pub profile: String,
     pub target_role: String,
     pub modules: Vec<ModuleReport>,
@@ -35,7 +43,14 @@ pub struct Summary {
 }
 
 impl ScanReport {
-    pub fn from_modules(profile: String, target_role: String, modules: Vec<ModuleReport>) -> Self {
+    pub fn from_modules(
+        profile: String,
+        target_role: String,
+        modules: Vec<ModuleReport>,
+        scan_id: String,
+        started_at_ms: u128,
+        finished_at_ms: u128,
+    ) -> Self {
         let mut summary = Summary {
             total_modules: modules.len(),
             ..Summary::default()
@@ -56,6 +71,10 @@ impl ScanReport {
         }
 
         Self {
+            scan_id,
+            started_at_ms,
+            finished_at_ms,
+            core_version: env!("CARGO_PKG_VERSION").to_string(),
             profile,
             target_role,
             modules,
@@ -75,6 +94,9 @@ impl ScanReport {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+        if !self.scan_id.is_empty() {
+            out.push_str(&format!("Scan: {}\n", self.scan_id));
+        }
         out.push_str(&format!(
             "Profile: {} ({})\n",
             self.profile, self.target_role

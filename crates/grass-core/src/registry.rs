@@ -32,6 +32,16 @@ pub fn discover_modules(modules_dir: impl AsRef<Path>) -> anyhow::Result<Vec<Dis
         let manifest: Manifest = serde_json::from_str(&content)
             .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
 
+        let validation_errors = crate::validate::validate_manifest(&manifest);
+        if !validation_errors.is_empty() {
+            let msg = validation_errors
+                .iter()
+                .map(|e| format!("{}: {}", e.code, e.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow::bail!("invalid manifest {}: {}", manifest_path.display(), msg);
+        }
+
         let module_dir = manifest_path
             .parent()
             .map(Path::to_path_buf)
