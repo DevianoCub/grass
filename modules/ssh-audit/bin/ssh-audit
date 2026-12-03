@@ -175,9 +175,9 @@ def main():
     is_server = role == "server"
     defaults = {
         "permitrootlogin": "no" if is_server else "prohibit-password",
-        "passwordauthentication": "no" if is_server else "yes",
+        "passwordauthentication": "no",
         "permitemptypasswords": "no",
-        "x11forwarding": "no" if is_server else "no",
+        "x11forwarding": "no",
         "maxauthtries": "4",
         "pubkeyauthentication": "yes",
     }

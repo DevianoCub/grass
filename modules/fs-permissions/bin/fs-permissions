@@ -175,6 +175,8 @@ def main():
             except Exception:
                 continue
             mode = st.st_mode
+            if stat.S_ISLNK(mode):
+                continue
             if stat.S_ISREG(mode) and (mode & (stat.S_ISUID | stat.S_ISGID)):
                 total += 1
                 item = {"path": full, "mode": oct(stat.S_IMODE(mode)), "uid": st.st_uid, "gid": st.st_gid}
@@ -222,13 +224,16 @@ def main():
                 st = os.lstat(full)
             except Exception:
                 continue
-            mode = stat.S_IMODE(st.st_mode)
+            mode_raw = st.st_mode
+            if stat.S_ISLNK(mode_raw):
+                continue
+            mode = stat.S_IMODE(mode_raw)
             if mode & 0o002:
-                if full in ("/tmp", "/var/tmp") and stat.S_ISDIR(st.st_mode) and (mode & stat.S_ISVTX):
+                if full in ("/tmp", "/var/tmp") and stat.S_ISDIR(mode_raw) and (mode & stat.S_ISVTX):
                     continue
                 total += 1
                 if len(examples) < ww_example_limit:
-                    examples.append({"path": full, "mode": oct(mode), "type": "dir" if stat.S_ISDIR(st.st_mode) else "file"})
+                    examples.append({"path": full, "mode": oct(mode), "type": "dir" if stat.S_ISDIR(mode_raw) else "file"})
         if total:
             add_finding(
                 findings,

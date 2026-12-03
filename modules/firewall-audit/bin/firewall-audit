@@ -62,33 +62,41 @@ def main():
 
     detected = []
     active_backend = None
+    status_unknown = False
     details = {}
 
     if ufw:
         rc, out = run_cmd(["ufw", "status"])
         details["ufw"] = {"rc": rc, "output": out.strip()[:2000]}
         detected.append("ufw")
-        if rc == 0 and "status: active" in out.lower():
-            active_backend = "ufw"
-        elif rc != 0:
-            errors.append({"code": "UFW_STATUS_ERROR", "message": f"ufw status failed: rc={rc}", "path": ufw, "recoverable": True})
+        if rc == 0:
+            if "status: active" in out.lower():
+                active_backend = "ufw"
+        else:
+            status_unknown = True
+            errors.append({"code": "UFW_STATUS_ERROR", "message": f"ufw status failed: rc={rc} (insufficient privileges or error)", "path": ufw, "recoverable": True})
 
     if nft:
         rc, out = run_cmd(["nft", "list", "ruleset"])
         details["nft"] = {"rc": rc, "output_len": len(out)}
         detected.append("nft")
-        if rc == 0 and out.strip():
-            # If nft has rules, consider it active; coarse heuristic
-            active_backend = active_backend or "nft"
-        elif rc != 0:
-            errors.append({"code": "NFT_STATUS_ERROR", "message": f"nft list ruleset failed: rc={rc}", "path": nft, "recoverable": True})
+        if rc == 0:
+            if out.strip():
+                active_backend = active_backend or "nft"
+        else:
+            status_unknown = True
+            errors.append({"code": "NFT_STATUS_ERROR", "message": f"nft list ruleset failed: rc={rc} (insufficient privileges or error)", "path": nft, "recoverable": True})
 
     if firewalld:
         rc, out = run_cmd(["firewall-cmd", "--state"])
         details["firewalld"] = {"rc": rc, "output": out.strip()[:500]}
         detected.append("firewalld")
-        if rc == 0 and "running" in out.lower():
-            active_backend = active_backend or "firewalld"
+        if rc == 0:
+            if "running" in out.lower():
+                active_backend = active_backend or "firewalld"
+        else:
+            status_unknown = True
+            errors.append({"code": "FIREWALLD_STATUS_ERROR", "message": f"firewall-cmd --state failed: rc={rc}", "path": firewalld, "recoverable": True})
 
     if not detected:
         sev = "high" if required else "medium"
@@ -98,6 +106,13 @@ def main():
                     expected="a firewall backend installed and active",
                     actual="none detected",
                     recommendation="Install and enable a firewall (ufw/nftables/firewalld) according to system policy.")
+    elif not active_backend and status_unknown:
+        add_finding(findings, id="FW-003", severity="medium", title="Firewall status could not be determined",
+                    description="A firewall backend was detected, but status check failed (likely insufficient privileges).",
+                    evidence={"observed": f"detected={detected}, active=unknown"},
+                    expected="verifiable firewall status",
+                    actual="status unknown",
+                    recommendation="Re-run with sufficient privileges to verify firewall status.")
     elif not active_backend:
         sev = "high" if required else "medium"
         add_finding(findings, id="FW-002", severity=sev, title="Firewall backend detected but not active",
