@@ -306,7 +306,7 @@ fn services_audit_smoke_with_fake_ss() {
     fs::create_dir_all(mdir.join("bin")).unwrap();
     fs::create_dir_all(root.join("fakebin")).unwrap();
 
-    // Fake ss output: one allowed public tcp/22, one unexpected public udp/5353, one localhost.
+    // Fake ss output: one allowed public tcp/22, one unexpected public udp/5353 (v4+v6 duplicate), one localhost.
     fs::write(
         root.join("fakebin/ss"),
         r#"#!/usr/bin/env bash
@@ -314,6 +314,7 @@ cat <<'OUT'
 tcp   LISTEN 0      4096    0.0.0.0:22      0.0.0.0:*    users:(("sshd",pid=1,fd=3))
 tcp   LISTEN 0      4096    127.0.0.1:631   0.0.0.0:*    users:(("cupsd",pid=2,fd=7))
 udp   UNCONN 0      0       0.0.0.0:5353    0.0.0.0:*    users:(("mdns",pid=3,fd=5))
+udp   UNCONN 0      0       [::]:5353       [::]:*       users:(("mdns",pid=3,fd=6))
 OUT
 "#,
     )
@@ -371,11 +372,14 @@ allowed_public_udp_ports = []
     assert_eq!(report.summary.error, 0);
     assert_eq!(report.summary.warning, 1);
     assert_eq!(report.modules[0].module_id, "services-audit");
-    assert!(report.modules[0].findings.iter().any(|f| {
-        f.id == "SVC-001"
-            && f.severity == grass_module_api::Severity::High
-            && f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()) == Some(5353)
-    }));
+    let svc_findings: Vec<_> = report.modules[0].findings.iter().filter(|f| f.id == "SVC-001").collect();
+    assert_eq!(svc_findings.len(), 1, "v4/v6 duplicate should be grouped");
+    let f = svc_findings[0];
+    assert_eq!(f.severity, grass_module_api::Severity::High);
+    assert_eq!(f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()), Some(5353));
+    let addrs = f.evidence.as_ref().and_then(|e| e.extra.get("addresses")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    assert!(addrs.iter().any(|v| v.as_str() == Some("0.0.0.0")));
+    assert!(addrs.iter().any(|v| v.as_str() == Some("::")));
     assert!(!report.modules[0].findings.iter().any(|f| {
         f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()) == Some(22)
     }));
