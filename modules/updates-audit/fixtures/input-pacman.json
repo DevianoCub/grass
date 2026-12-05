@@ -1,0 +1,8 @@
+{
+  "contract_version": "1.0",
+  "module_id": "updates-audit",
+  "mode": "check",
+  "target": {"os":"linux","distro":"arch","role":"desktop","profile":"desktop-baseline"},
+  "config": {"package_manager":"pacman","simulate_output":"linux 6.9.1.arch1-1 -> 6.9.2.arch1-1\nopenssl 3.3.0-1 -> 3.3.0-2\n"},
+  "limits": {"timeout_ms":30000,"max_output_bytes":1048576}
+}
