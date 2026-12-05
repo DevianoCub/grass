@@ -47,3 +47,9 @@ required = false
 [modules.services-audit.config]
 allowed_public_tcp_ports = [22, 80, 443]
 allowed_public_udp_ports = []
+
+[modules.sysctl-hardening]
+enabled = true
+required = false
+
+[modules.sysctl-hardening.config]

@@ -1,0 +1,13 @@
+{
+  "contract_version": "1.0",
+  "module_id": "sysctl-hardening",
+  "mode": "check",
+  "target": {"os": "linux", "distro": "ubuntu", "role": "server", "profile": "server-baseline"},
+  "config": {
+    "checks": [
+      {"key": "kernel.randomize_va_space", "expected": 2, "op": "eq", "severity": "high"},
+      {"key": "net.ipv4.tcp_syncookies", "expected": 1, "op": "eq", "severity": "medium"}
+    ]
+  },
+  "limits": {"timeout_ms": 30000, "max_output_bytes": 1048576}
+}

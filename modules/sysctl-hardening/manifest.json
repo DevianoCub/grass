@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "id": "sysctl-hardening",
+  "version": "0.1.0",
+  "name": "Sysctl Hardening Audit",
+  "description": "Checks selected kernel/sysctl hardening parameters against expected values",
+  "type": "audit",
+  "entrypoint": "./bin/sysctl-hardening",
+  "supported_targets": [
+    { "os": "linux", "distro": "ubuntu", "versions": ["24.04"], "roles": ["desktop", "server"] }
+  ],
+  "privileges": {
+    "required": false,
+    "mode": "unprivileged",
+    "capabilities": [],
+    "paths_read": ["/proc/sys"],
+    "paths_write": [],
+    "commands": ["sysctl"]
+  },
+  "timeout_ms": 30000,
+  "tags": ["sysctl", "kernel", "hardening", "audit"]
+}
