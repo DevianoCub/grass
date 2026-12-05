@@ -1,12 +1,13 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use clap::Parser;
 use grass_core::{discover_modules, run_scan_with_progress, ScanEvent, ScanOptions, ScanReport};
+use grass_core::diff::diff_reports;
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
@@ -142,7 +143,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/profiles", get(profiles))
         .route("/api/scans", get(list_scans).post(run_scan_api))
         .route("/api/scans/latest", get(latest_scan))
+        .route("/api/scans/latest/html", get(latest_scan_html))
         .route("/api/scans/status", get(scan_status))
+        .route("/api/diff", get(diff_scans))
+        .route("/api/scans/:id/html", get(get_scan_html))
         .route("/api/scans/:id", get(get_scan))
         .route("/api/audit-log", get(audit_log))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth_middleware));
@@ -392,21 +396,67 @@ async fn list_scans(
     Ok(Json(serde_json::json!({"scans": scans})))
 }
 
+fn load_scan_by_id(state: &AppState, id: &str) -> anyhow::Result<Option<(String, ScanReport)>> {
+    let safe_id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
+    if safe_id.is_empty() {
+        return Ok(None);
+    }
+    let path = state.args.reports_dir.join(format!("scan-{safe_id}.json"));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = std::fs::read_to_string(path)?;
+    let report: ScanReport = serde_json::from_str(&content)?;
+    Ok(Some((safe_id, report)))
+}
+
 async fn get_scan(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let safe_id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
-    if safe_id.is_empty() {
-        return Ok(Json(serde_json::json!({"error":"invalid id","report":null})));
+    match load_scan_by_id(&state, &id)? {
+        Some((safe_id, report)) => Ok(Json(serde_json::json!({"id": safe_id, "report": report}))),
+        None => Ok(Json(serde_json::json!({"error":"not found","report":null}))),
     }
-    let path = state.args.reports_dir.join(format!("scan-{safe_id}.json"));
-    if !path.exists() {
-        return Ok(Json(serde_json::json!({"error":"not found","report":null})));
+}
+
+async fn get_scan_html(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    match load_scan_by_id(&state, &id)? {
+        Some((_id, report)) => Ok(Html(report.to_html()).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, "scan not found").into_response()),
     }
-    let content = std::fs::read_to_string(path)?;
-    let report: ScanReport = serde_json::from_str(&content)?;
-    Ok(Json(serde_json::json!({"id": safe_id, "report": report})))
+}
+
+async fn latest_scan_html(State(state): State<AppState>) -> Result<Response, AppError> {
+    let report = state.latest.read().await.clone();
+    match report {
+        Some(r) => Ok(Html(r.to_html()).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, "no scan yet").into_response()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DiffQuery {
+    old: String,
+    new: String,
+}
+
+async fn diff_scans(
+    State(state): State<AppState>,
+    Query(q): Query<DiffQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let old = load_scan_by_id(&state, &q.old)?;
+    let new = load_scan_by_id(&state, &q.new)?;
+    match (old, new) {
+        (Some((_oid, old_r)), Some((_nid, new_r))) => {
+            let diff = diff_reports(&old_r, &new_r);
+            Ok(Json(serde_json::json!({"diff": diff})))
+        }
+        _ => Ok(Json(serde_json::json!({"error":"old or new scan not found","diff":null}))),
+    }
 }
 
 #[derive(Debug, Deserialize)]

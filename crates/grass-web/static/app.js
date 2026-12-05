@@ -289,6 +289,12 @@ async function loadSelectedScan() {
 async function init() {
   $$('.nav-item').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#run-scan').addEventListener('click', runScan);
+  $('#export-html').addEventListener('click', () => {
+    const sel = $('#history-select');
+    const id = sel ? sel.value : 'latest';
+    const url = (!id || id === 'latest') ? '/api/scans/latest/html' : `/api/scans/${encodeURIComponent(id)}/html`;
+    window.open(url, '_blank');
+  });
   $('#finding-search').addEventListener('input', renderFindings);
   $('#severity-filter').addEventListener('change', renderFindings);
   $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
