@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod config;
+pub mod doctor;
 pub mod registry;
 pub mod report;
 pub mod runner;
