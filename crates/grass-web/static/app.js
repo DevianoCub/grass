@@ -247,7 +247,29 @@ async function loadHistory() {
     const label = `${s.id} — ${s.profile || '?'} (${s.summary?.findings_total ?? 0} findings)`;
     return `<option value="${esc(s.id)}">${esc(label)}</option>`;
   }).join('');
+
+  const errEl = $('#module-errors');
+  if (errEl) {
+    const lines = [];
+    (report.modules || []).forEach(m => {
+      (m.errors || []).forEach(e => lines.push(`[${m.module_id}] ${e.code}: ${e.message}${e.path ? ' ('+e.path+')' : ''}${m.incomplete ? ' [incomplete]' : ''}`));
+    });
+    errEl.textContent = lines.length ? lines.join('\n') : 'No module errors.';
+  }
   if ([...sel.options].some(o => o.value === current)) sel.value = current;
+
+  const oldSel = $('#diff-old');
+  const newSel = $('#diff-new');
+  if (oldSel && newSel) {
+    const opts = state.scans.map(s => `<option value="${esc(s.id)}">${esc(s.id)} — ${esc(s.profile || '?')}</option>`).join('');
+    const o = oldSel.value; const n = newSel.value;
+    oldSel.innerHTML = '<option value="">old...</option>' + opts;
+    newSel.innerHTML = '<option value="">new...</option>' + opts;
+    if ([...oldSel.options].some(x => x.value === o)) oldSel.value = o;
+    if ([...newSel.options].some(x => x.value === n)) newSel.value = n;
+    if (!newSel.value && state.scans[0]) newSel.value = state.scans[0].id;
+    if (!oldSel.value && state.scans[1]) oldSel.value = state.scans[1].id;
+  }
 }
 
 async function runScan() {
@@ -286,6 +308,30 @@ async function loadSelectedScan() {
   renderFindings();
 }
 
+async function runDiff() {
+  const oldId = document.querySelector('#diff-old')?.value;
+  const newId = document.querySelector('#diff-new')?.value;
+  const out = document.querySelector('#diff-output');
+  if (!oldId || !newId) { if (out) out.textContent = 'Select old and new scan IDs.'; return; }
+  if (oldId === newId) { if (out) out.textContent = 'Old and new scan IDs are the same.'; return; }
+  if (out) out.textContent = 'Comparing...';
+  try {
+    const data = await api('/api/diff?old=' + encodeURIComponent(oldId) + '&new=' + encodeURIComponent(newId));
+    const d = data.diff;
+    if (!d) { out.textContent = data.error || 'Diff failed'; return; }
+    const lines = [];
+    lines.push('Diff: ' + d.old_scan_id + ' -> ' + d.new_scan_id);
+    lines.push('Summary: new=' + d.summary.new + ' resolved=' + d.summary.resolved + ' changed=' + d.summary.changed + ' unchanged=' + d.summary.unchanged);
+    if (d.new_findings?.length) { lines.push('', 'New findings:'); d.new_findings.forEach(f => lines.push('  + [' + f.severity + '] ' + f.module_id + ' ' + f.id + ': ' + f.title)); }
+    if (d.resolved_findings?.length) { lines.push('', 'Resolved findings:'); d.resolved_findings.forEach(f => lines.push('  - [' + f.severity + '] ' + f.module_id + ' ' + f.id + ': ' + f.title)); }
+    if (d.changed_findings?.length) { lines.push('', 'Changed findings:'); d.changed_findings.forEach(f => lines.push('  * ' + f.module_id + ' ' + f.id + ': ' + f.title + ' (' + f.old_severity + ' -> ' + f.new_severity + ')')); }
+    if (!d.new_findings?.length && !d.resolved_findings?.length && !d.changed_findings?.length) lines.push('', 'No changes.');
+    out.textContent = lines.join('\n');
+  } catch (e) {
+    if (out) out.textContent = 'Diff failed: ' + e.message;
+  }
+}
+
 async function init() {
   $$('.nav-item').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#run-scan').addEventListener('click', runScan);
@@ -298,6 +344,8 @@ async function init() {
   $('#finding-search').addEventListener('input', renderFindings);
   $('#severity-filter').addEventListener('change', renderFindings);
   $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
+  const diffBtn = $('#run-diff');
+  if (diffBtn) diffBtn.addEventListener('click', runDiff);
 
   try {
     await api('/api/health');

@@ -58,6 +58,21 @@
             </table>
           </div>
         </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Scan diff</h2>
+            <div class="controls">
+              <label class="field"><span>Old</span><select id="diff-old"></select></label>
+              <label class="field"><span>New</span><select id="diff-new"></select></label>
+              <button id="run-diff" class="btn">Compare</button>
+            </div>
+          </div>
+          <pre id="diff-output" class="pre muted">Select two scans and click Compare.</pre>
+        </div>
+        <div class="panel">
+          <div class="panel-header"><h2>Module errors / incomplete notes</h2></div>
+          <pre id="module-errors" class="pre muted">No module errors.</pre>
+        </div>
       </section>
 
       <section id="view-findings" class="view hidden">
