@@ -255,3 +255,41 @@ fn run_scan_rejects_output_module_id_mismatch() {
     assert_eq!(report.summary.error, 1);
     assert!(report.modules[0].errors.iter().any(|e| e.code == "OUTPUT_MODULE_ID_MISMATCH"));
 }
+
+#[test]
+fn run_scan_rejects_incompatible_contract_version() {
+    let root = tmp_dir("ver");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("demo");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::write(mdir.join("manifest.json"), r#"{
+  "contract_version":"1.0","id":"demo","version":"0.1.0","name":"Demo","description":"demo",
+  "type":"audit","entrypoint":"./bin/demo.sh","supported_targets":[{"os":"linux"}],"timeout_ms":5000
+}"#).unwrap();
+    fs::write(mdir.join("bin/demo.sh"), "#!/usr/bin/env bash\necho '{\"contract_version\":\"2.0\",\"module_id\":\"demo\",\"module_version\":\"0.1.0\",\"status\":\"ok\",\"findings\":[],\"errors\":[]}'\n").unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mut p = fs::metadata(mdir.join("bin/demo.sh")).unwrap().permissions(); p.set_mode(0o755); fs::set_permissions(mdir.join("bin/demo.sh"), p).unwrap(); }
+    let profile_path = root.join("profile.toml");
+    fs::write(&profile_path, "profile='t'\ntarget_role='desktop'\ntarget_os='linux'\n").unwrap();
+    let report = run_scan(ScanOptions { profile_path: &profile_path, modules_dir: &modules_dir, audit_log_path: None }).unwrap();
+    assert_eq!(report.summary.error, 1);
+    assert!(report.modules[0].errors.iter().any(|e| e.code == "OUTPUT_CONTRACT_VERSION"));
+}
+
+#[test]
+fn run_scan_rejects_empty_recommendation() {
+    let root = tmp_dir("emptyrec");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("demo");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::write(mdir.join("manifest.json"), r#"{
+  "contract_version":"1.0","id":"demo","version":"0.1.0","name":"Demo","description":"demo",
+  "type":"audit","entrypoint":"./bin/demo.sh","supported_targets":[{"os":"linux"}],"timeout_ms":5000
+}"#).unwrap();
+    fs::write(mdir.join("bin/demo.sh"), "#!/usr/bin/env bash\ncat <<'JSON'\n{\"contract_version\":\"1.0\",\"module_id\":\"demo\",\"module_version\":\"0.1.0\",\"status\":\"warning\",\"findings\":[{\"id\":\"X-1\",\"severity\":\"low\",\"title\":\"t\",\"recommendation\":\"\",\"remediation\":{\"supported\":false,\"kind\":\"none\"}}],\"errors\":[]}\nJSON\n").unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mut p = fs::metadata(mdir.join("bin/demo.sh")).unwrap().permissions(); p.set_mode(0o755); fs::set_permissions(mdir.join("bin/demo.sh"), p).unwrap(); }
+    let profile_path = root.join("profile.toml");
+    fs::write(&profile_path, "profile='t'\ntarget_role='desktop'\ntarget_os='linux'\n").unwrap();
+    let report = run_scan(ScanOptions { profile_path: &profile_path, modules_dir: &modules_dir, audit_log_path: None }).unwrap();
+    assert_eq!(report.summary.error, 1);
+    assert!(report.modules[0].errors.iter().any(|e| e.code == "FINDING_RECOMMENDATION_EMPTY"));
+}

@@ -114,6 +114,33 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
             },
         };
 
+        let input_errors = crate::validate::validate_input(&input);
+        if !input_errors.is_empty() {
+            let report = ModuleReport {
+                module_id: m.manifest.id,
+                module_version: m.manifest.version,
+                status: ModuleStatus::Error,
+                findings: Vec::new(),
+                errors: input_errors.into_iter().map(|e| grass_module_api::ModuleError {
+                    code: e.code,
+                    message: e.message,
+                    path: None,
+                    recoverable: false,
+                }).collect(),
+                duration_ms: 0,
+            };
+            write_audit_log(opts.audit_log_path, &profile_name, &report);
+            on_event(ScanEvent::ModuleFinished {
+                module_id: report.module_id.clone(),
+                status: report.status.clone(),
+                duration_ms: report.duration_ms,
+                findings: report.findings.len(),
+                errors: report.errors.len(),
+            });
+            reports.push(report);
+            continue;
+        }
+
         let exec = crate::runner::run_module(
             &m.manifest,
             &m.module_dir,
