@@ -29,6 +29,8 @@ pub struct ModuleReport {
     pub errors: Vec<ModuleError>,
     #[serde(default)]
     pub duration_ms: u128,
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -38,6 +40,8 @@ pub struct Summary {
     pub warning: usize,
     pub error: usize,
     pub skipped: usize,
+    #[serde(default)]
+    pub incomplete: usize,
     pub findings_total: usize,
     pub findings_by_severity: BTreeMap<String, usize>,
 }
@@ -62,6 +66,9 @@ impl ScanReport {
                 ModuleStatus::Warning => summary.warning += 1,
                 ModuleStatus::Error => summary.error += 1,
                 ModuleStatus::Skipped => summary.skipped += 1,
+            }
+            if m.incomplete {
+                summary.incomplete += 1;
             }
             summary.findings_total += m.findings.len();
             for f in &m.findings {
@@ -102,12 +109,13 @@ impl ScanReport {
             self.profile, self.target_role
         ));
         out.push_str(&format!(
-            "Modules: total={} ok={} warning={} error={} skipped={}\n",
+            "Modules: total={} ok={} warning={} error={} skipped={} incomplete={}\n",
             self.summary.total_modules,
             self.summary.ok,
             self.summary.warning,
             self.summary.error,
-            self.summary.skipped
+            self.summary.skipped,
+            self.summary.incomplete
         ));
         out.push_str(&format!("Findings: {}\n", self.summary.findings_total));
         for (sev, count) in &self.summary.findings_by_severity {
@@ -116,12 +124,14 @@ impl ScanReport {
         out.push('\n');
 
         for m in &self.modules {
+            let incomplete = if m.incomplete { " [INCOMPLETE]" } else { "" };
             out.push_str(&format!(
-                "[{}] {} v{} ({} ms)\n",
+                "[{}] {} v{} ({} ms){}\n",
                 status_key(&m.status),
                 m.module_id,
                 m.module_version,
-                m.duration_ms
+                m.duration_ms,
+                incomplete
             ));
             for f in &m.findings {
                 out.push_str(&format!(
