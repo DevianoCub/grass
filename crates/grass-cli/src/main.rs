@@ -69,6 +69,7 @@ enum ModuleCommands {
 enum OutputFormat {
     Text,
     Json,
+    Html,
 }
 
 fn main() -> ExitCode {
@@ -108,6 +109,7 @@ fn run() -> Result<ExitCode> {
             let rendered = match format {
                 OutputFormat::Text => report.to_text(),
                 OutputFormat::Json => serde_json::to_string_pretty(&report)?,
+                OutputFormat::Html => report.to_text(), // doctor HTML not implemented yet; text fallback
             };
             println!("{rendered}");
             if report.summary.error > 0 {
@@ -135,6 +137,7 @@ fn run() -> Result<ExitCode> {
             let rendered = match format {
                 OutputFormat::Text => report.to_text(),
                 OutputFormat::Json => serde_json::to_string_pretty(&report)?,
+                OutputFormat::Html => report.to_html(),
             };
 
             if let Some(path) = output {
