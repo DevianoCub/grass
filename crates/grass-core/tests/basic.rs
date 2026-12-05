@@ -293,3 +293,90 @@ fn run_scan_rejects_empty_recommendation() {
     assert_eq!(report.summary.error, 1);
     assert!(report.modules[0].errors.iter().any(|e| e.code == "FINDING_RECOMMENDATION_EMPTY"));
 }
+
+#[test]
+fn services_audit_smoke_with_fake_ss() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src = repo.join("modules/services-audit");
+    assert!(src.join("manifest.json").exists(), "services-audit module missing");
+
+    let root = tmp_dir("services-audit");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("services-audit");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::create_dir_all(root.join("fakebin")).unwrap();
+
+    // Fake ss output: one allowed public tcp/22, one unexpected public udp/5353, one localhost.
+    fs::write(
+        root.join("fakebin/ss"),
+        r#"#!/usr/bin/env bash
+cat <<'OUT'
+tcp   LISTEN 0      4096    0.0.0.0:22      0.0.0.0:*    users:(("sshd",pid=1,fd=3))
+tcp   LISTEN 0      4096    127.0.0.1:631   0.0.0.0:*    users:(("cupsd",pid=2,fd=7))
+udp   UNCONN 0      0       0.0.0.0:5353    0.0.0.0:*    users:(("mdns",pid=3,fd=5))
+OUT
+"#,
+    )
+    .unwrap();
+
+    // Wrapper entrypoint that injects fake ss into PATH then runs the real module script.
+    let real_script = src.join("bin/services-audit").canonicalize().unwrap();
+    fs::write(
+        mdir.join("bin/services-audit"),
+        format!(
+            "#!/usr/bin/env bash\nexport PATH=\"{}:$PATH\"\nexec \"{}\"\n",
+            root.join("fakebin").display(),
+            real_script.display()
+        ),
+    )
+    .unwrap();
+    fs::copy(src.join("manifest.json"), mdir.join("manifest.json")).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [root.join("fakebin/ss"), mdir.join("bin/services-audit")] {
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+        }
+    }
+
+    let profile_path = root.join("profile.toml");
+    fs::write(
+        &profile_path,
+        r#"
+profile = "test"
+target_role = "server"
+target_os = "linux"
+
+[modules.services-audit]
+enabled = true
+
+[modules.services-audit.config]
+allowed_public_tcp_ports = [22]
+allowed_public_udp_ports = []
+"#,
+    )
+    .unwrap();
+
+    let report = run_scan(ScanOptions {
+        profile_path: &profile_path,
+        modules_dir: &modules_dir,
+        audit_log_path: None,
+    })
+    .unwrap();
+
+    assert_eq!(report.summary.total_modules, 1);
+    assert_eq!(report.summary.error, 0);
+    assert_eq!(report.summary.warning, 1);
+    assert_eq!(report.modules[0].module_id, "services-audit");
+    assert!(report.modules[0].findings.iter().any(|f| {
+        f.id == "SVC-001"
+            && f.severity == grass_module_api::Severity::High
+            && f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()) == Some(5353)
+    }));
+    assert!(!report.modules[0].findings.iter().any(|f| {
+        f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()) == Some(22)
+    }));
+}
