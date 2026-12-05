@@ -1,6 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use grass_core::{discover_modules, run_scan, ScanOptions};
+use grass_core::report::ScanReport;
+use grass_core::diff::diff_reports;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,6 +25,18 @@ enum Commands {
         /// Modules directory
         #[arg(long, default_value = "modules")]
         modules_dir: PathBuf,
+        /// Output format
+        #[arg(long, default_value = "text")]
+        format: OutputFormat,
+    },
+    /// Compare two JSON scan reports
+    Diff {
+        /// Old/baseline report JSON
+        #[arg(long)]
+        old: PathBuf,
+        /// New report JSON
+        #[arg(long)]
+        new: PathBuf,
         /// Output format
         #[arg(long, default_value = "text")]
         format: OutputFormat,
@@ -118,6 +132,18 @@ fn run() -> Result<ExitCode> {
             if report.summary.warning > 0 {
                 return Ok(ExitCode::from(1));
             }
+            Ok(ExitCode::SUCCESS)
+        },
+        Commands::Diff { old, new, format } => {
+            let old_report: ScanReport = serde_json::from_str(&std::fs::read_to_string(&old)?)?;
+            let new_report: ScanReport = serde_json::from_str(&std::fs::read_to_string(&new)?)?;
+            let report = diff_reports(&old_report, &new_report);
+            let rendered = match format {
+                OutputFormat::Text => report.to_text(),
+                OutputFormat::Json => serde_json::to_string_pretty(&report)?,
+                OutputFormat::Html => report.to_text(),
+            };
+            println!("{rendered}");
             Ok(ExitCode::SUCCESS)
         },
         Commands::Scan {
