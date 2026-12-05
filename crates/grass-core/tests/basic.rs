@@ -380,3 +380,70 @@ allowed_public_udp_ports = []
         f.evidence.as_ref().and_then(|e| e.extra.get("port")).and_then(|v| v.as_i64()) == Some(22)
     }));
 }
+
+#[test]
+fn sysctl_hardening_smoke_with_fake_proc() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src = repo.join("modules/sysctl-hardening");
+    assert!(src.join("manifest.json").exists(), "sysctl-hardening module missing");
+
+    let root = tmp_dir("sysctl");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("sysctl-hardening");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::copy(src.join("manifest.json"), mdir.join("manifest.json")).unwrap();
+    fs::copy(src.join("bin/sysctl-hardening"), mdir.join("bin/sysctl-hardening")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(mdir.join("bin/sysctl-hardening")).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(mdir.join("bin/sysctl-hardening"), perms).unwrap();
+    }
+
+    // Fake proc/sys tree
+    let proc = root.join("proc");
+    fs::create_dir_all(proc.join("kernel")).unwrap();
+    fs::create_dir_all(proc.join("net/ipv4/conf/all")).unwrap();
+    fs::write(proc.join("kernel/randomize_va_space"), "2\n").unwrap();
+    fs::write(proc.join("net/ipv4/conf/all/rp_filter"), "0\n").unwrap();
+
+    let profile_path = root.join("profile.toml");
+    fs::write(
+        &profile_path,
+        format!(
+            r#"
+profile = "test"
+target_role = "desktop"
+target_os = "linux"
+
+[modules.sysctl-hardening]
+enabled = true
+
+[modules.sysctl-hardening.config]
+proc_sys_root = "{}"
+checks = [
+  {{ key = "kernel.randomize_va_space", expected = 2, op = "eq", severity = "high" }},
+  {{ key = "net.ipv4.conf.all.rp_filter", expected = 1, op = "ge", severity = "medium" }}
+]
+"#,
+            proc.display()
+        ),
+    )
+    .unwrap();
+
+    let report = run_scan(ScanOptions {
+        profile_path: &profile_path,
+        modules_dir: &modules_dir,
+        audit_log_path: None,
+    })
+    .unwrap();
+
+    assert_eq!(report.summary.error, 0);
+    assert_eq!(report.summary.warning, 1);
+    let m = &report.modules[0];
+    assert_eq!(m.module_id, "sysctl-hardening");
+    assert_eq!(m.findings.len(), 1);
+    assert_eq!(m.findings[0].id, "SYSCTL-001");
+    assert_eq!(m.findings[0].evidence.as_ref().and_then(|e| e.extra.get("key")).and_then(|v| v.as_str()), Some("net.ipv4.conf.all.rp_filter"));
+}

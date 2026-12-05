@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+DEFAULT_CHECKS = [
+    {"key": "kernel.randomize_va_space", "expected": 2, "op": "eq", "severity": "high"},
+    {"key": "net.ipv4.tcp_syncookies", "expected": 1, "op": "eq", "severity": "medium"},
+    {"key": "net.ipv4.conf.all.accept_redirects", "expected": 0, "op": "eq", "severity": "medium"},
+    {"key": "net.ipv4.conf.default.accept_redirects", "expected": 0, "op": "eq", "severity": "medium"},
+    {"key": "net.ipv4.conf.all.send_redirects", "expected": 0, "op": "eq", "severity": "medium"},
+    {"key": "net.ipv4.conf.default.send_redirects", "expected": 0, "op": "eq", "severity": "medium"},
+    {"key": "net.ipv4.conf.all.rp_filter", "expected": 1, "op": "ge", "severity": "medium"},
+    {"key": "net.ipv4.conf.default.rp_filter", "expected": 1, "op": "ge", "severity": "medium"},
+    {"key": "kernel.kptr_restrict", "expected": 1, "op": "ge", "severity": "low"},
+    {"key": "fs.protected_symlinks", "expected": 1, "op": "eq", "severity": "medium"},
+    {"key": "fs.protected_hardlinks", "expected": 1, "op": "eq", "severity": "medium"},
+]
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["sysctl", "hardening"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def read_sysctl(key, proc_root="/proc/sys"):
+    # Prefer /proc/sys
+    proc_path = os.path.join(proc_root, key.replace(".", "/"))
+    try:
+        with open(proc_path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read().strip(), proc_path
+    except Exception:
+        pass
+    if proc_root != "/proc/sys":
+        return None, proc_path
+    sysctl = shutil.which("sysctl")
+    if sysctl:
+        try:
+            p = subprocess.run([sysctl, "-n", key], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+            if p.returncode == 0:
+                return p.stdout.strip(), "sysctl -n " + key
+        except Exception:
+            pass
+    return None, proc_path
+
+
+def to_int(value):
+    try:
+        return int(str(value).strip())
+    except Exception:
+        return None
+
+
+def compare(actual, op, expected):
+    if op == "eq":
+        return actual == expected
+    if op == "ne":
+        return actual != expected
+    if op == "ge":
+        return actual >= expected
+    if op == "le":
+        return actual <= expected
+    return False
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "sysctl-hardening", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    checks = config.get("checks", DEFAULT_CHECKS)
+    findings = []
+    errors = []
+    checked = 0
+
+    proc_root = config.get("proc_sys_root", "/proc/sys")
+    for item in checks:
+        key = item.get("key")
+        if not key:
+            continue
+        op = item.get("op", "eq")
+        expected = item.get("expected")
+        severity = item.get("severity", "medium")
+        raw, source = read_sysctl(key, proc_root=proc_root)
+        if raw is None or raw == "":
+            errors.append({"code": "SYSCTL_UNAVAILABLE", "message": f"could not read sysctl {key}", "path": source, "recoverable": True})
+            continue
+        checked += 1
+        actual_int = to_int(raw)
+        expected_int = to_int(expected)
+        ok = False
+        if actual_int is not None and expected_int is not None:
+            ok = compare(actual_int, op, expected_int)
+        else:
+            ok = str(raw) == str(expected)
+        if not ok:
+            op_text = {"eq": "==", "ne": "!=", "ge": ">=", "le": "<="}.get(op, op)
+            add_finding(findings,
+                        id="SYSCTL-001",
+                        severity=severity,
+                        title=f"Sysctl hardening parameter {key} is not compliant",
+                        description="Kernel/sysctl parameter does not match the expected hardening value.",
+                        evidence={"key": key, "observed": raw, "source": source},
+                        expected=f"{key} {op_text} {expected}",
+                        actual=f"{key} = {raw}",
+                        recommendation=f"Set {key} to a value satisfying '{op_text} {expected}' via sysctl configuration (audit-only; no changes applied).")
+
+    status = "ok"
+    if any(not e.get("recoverable", False) for e in errors):
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "sysctl-hardening", "module_version": "0.1.0",
+          "status": status, "started_at": started_at, "finished_at": now_iso(),
+          "findings": findings, "errors": errors,
+          "summary": {"checked": checked, "failed": len(findings), "unavailable": len(errors)}})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
