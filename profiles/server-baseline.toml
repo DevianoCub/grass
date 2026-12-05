@@ -53,3 +53,9 @@ enabled = true
 required = false
 
 [modules.sysctl-hardening.config]
+
+[modules.updates-audit]
+enabled = true
+required = false
+
+[modules.updates-audit.config]

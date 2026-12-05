@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["updates", "packages"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def run_cmd(cmd, timeout=30):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False, timeout=timeout)
+        return p.returncode, p.stdout
+    except Exception as e:
+        return 127, str(e)
+
+
+def read_os_release(path="/etc/os-release"):
+    data = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if not line or "=" not in line or line.startswith("#"):
+                    continue
+                k, v = line.split("=", 1)
+                data[k] = v.strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return data
+
+
+def detect_pm(config, osr):
+    forced = config.get("package_manager")
+    if forced:
+        return str(forced).lower()
+    os_id = (osr.get("ID") or "").lower()
+    like = (osr.get("ID_LIKE") or "").lower()
+    if os_id in ("arch", "artix", "endeavouros", "manjaro") or "arch" in like:
+        return "pacman"
+    if os_id in ("ubuntu", "debian", "linuxmint", "pop") or "debian" in like or "ubuntu" in like:
+        return "apt"
+    if os_id in ("void",) or "void" in like:
+        return "xbps"
+    if os_id in ("nixos",):
+        return "nixos"
+    # fallback by binaries
+    if shutil.which("checkupdates") or shutil.which("pacman"):
+        return "pacman"
+    if shutil.which("apt") or shutil.which("apt-get"):
+        return "apt"
+    if shutil.which("xbps-install"):
+        return "xbps"
+    return "unknown"
+
+
+def parse_pacman_qu(output):
+    pkgs = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line or line.startswith("::"):
+            continue
+        # name oldver -> newver
+        parts = line.split()
+        if parts:
+            pkgs.append(parts[0])
+    return pkgs
+
+
+def parse_apt_upgradable(output):
+    pkgs = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line or line.startswith("Listing") or line.startswith("N:"):
+            continue
+        # pkg/source version arch [upgradable from: ...]
+        name = line.split("/", 1)[0].strip()
+        if name:
+            pkgs.append(name)
+    return pkgs
+
+
+def parse_xbps(output):
+    pkgs = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if parts:
+            pkgs.append(parts[0])
+    return pkgs
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "updates-audit", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    target = inp.get("target") or {}
+    role = target.get("role", "desktop")
+    max_listed = int(config.get("max_listed", 20))
+    os_release_path = config.get("os_release_path", "/etc/os-release")
+
+    findings = []
+    errors = []
+    osr = read_os_release(os_release_path)
+    pm = detect_pm(config, osr)
+
+    meta = {"package_manager": pm, "os_id": osr.get("ID"), "os_name": osr.get("NAME")}
+
+    if pm == "nixos":
+        emit({"contract_version": "1.0", "module_id": "updates-audit", "module_version": "0.1.0",
+              "status": "skipped", "started_at": started_at, "finished_at": now_iso(),
+              "findings": [], "errors": [{"code": "UNSUPPORTED_PACKAGE_MANAGER", "message": "NixOS updates are declarative; package update check is not supported by this module", "path": None, "recoverable": True}],
+              "summary": meta})
+        return 0
+
+    pkgs = []
+    cmd_used = None
+
+    # Test/fixture hook: simulate package manager output without executing system commands.
+    if "simulate_output" in config:
+        sim_rc = int(config.get("simulate_rc", 0))
+        sim_out = str(config.get("simulate_output", ""))
+        cmd_used = ["<simulated>"]
+        rc, out = sim_rc, sim_out
+        if pm == "pacman":
+            if rc in (0, 2): pkgs = parse_pacman_qu(out)
+            else: errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"simulated check failed: rc={rc}", "path": None, "recoverable": True})
+        elif pm == "apt":
+            if rc == 0: pkgs = parse_apt_upgradable(out)
+            else: errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"simulated check failed: rc={rc}", "path": None, "recoverable": True})
+        elif pm == "xbps":
+            if rc == 0: pkgs = parse_xbps(out)
+            else: errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"simulated check failed: rc={rc}", "path": None, "recoverable": True})
+        else:
+            errors.append({"code": "UNSUPPORTED_PACKAGE_MANAGER", "message": f"unsupported or undetected package manager: {pm}", "path": os_release_path, "recoverable": True})
+    elif pm == "pacman":
+        checkupdates = shutil.which("checkupdates")
+        pacman = shutil.which("pacman")
+        if checkupdates:
+            cmd_used = [checkupdates]
+            rc, out = run_cmd(cmd_used, timeout=45)
+            # checkupdates returns 2 when no updates
+            if rc in (0, 2):
+                pkgs = parse_pacman_qu(out)
+            else:
+                errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"checkupdates failed: rc={rc}", "path": checkupdates, "recoverable": True})
+        elif pacman:
+            cmd_used = [pacman, "-Qu"]
+            rc, out = run_cmd(cmd_used, timeout=45)
+            # pacman -Qu returns 1 when no updates in some cases
+            if rc in (0, 1):
+                pkgs = parse_pacman_qu(out)
+            else:
+                errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"pacman -Qu failed: rc={rc}", "path": pacman, "recoverable": True})
+        else:
+            errors.append({"code": "PACKAGE_MANAGER_NOT_FOUND", "message": "pacman/checkupdates not found", "path": None, "recoverable": False})
+
+    elif pm == "apt":
+        apt = shutil.which("apt")
+        apt_get = shutil.which("apt-get")
+        if apt:
+            cmd_used = [apt, "list", "--upgradable"]
+            rc, out = run_cmd(cmd_used, timeout=45)
+            if rc == 0:
+                pkgs = parse_apt_upgradable(out)
+            else:
+                errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"apt list --upgradable failed: rc={rc}", "path": apt, "recoverable": True})
+        elif apt_get:
+            cmd_used = [apt_get, "-s", "-o", "Debug::NoLocking=1", "upgrade"]
+            rc, out = run_cmd(cmd_used, timeout=60)
+            if rc == 0:
+                # crude parse: lines starting with Inst
+                for line in out.splitlines():
+                    line = line.strip()
+                    if line.startswith("Inst "):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            pkgs.append(parts[1])
+            else:
+                errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"apt-get simulation failed: rc={rc}", "path": apt_get, "recoverable": True})
+        else:
+            errors.append({"code": "PACKAGE_MANAGER_NOT_FOUND", "message": "apt/apt-get not found", "path": None, "recoverable": False})
+
+    elif pm == "xbps":
+        xbps = shutil.which("xbps-install")
+        if xbps:
+            cmd_used = [xbps, "-Sun"]
+            rc, out = run_cmd(cmd_used, timeout=45)
+            if rc == 0:
+                pkgs = parse_xbps(out)
+            else:
+                errors.append({"code": "UPDATES_CHECK_FAILED", "message": f"xbps-install -Sun failed: rc={rc}", "path": xbps, "recoverable": True})
+        else:
+            errors.append({"code": "PACKAGE_MANAGER_NOT_FOUND", "message": "xbps-install not found", "path": None, "recoverable": False})
+
+    else:
+        errors.append({"code": "UNSUPPORTED_PACKAGE_MANAGER", "message": f"unsupported or undetected package manager: {pm}", "path": os_release_path, "recoverable": True})
+
+    # unique preserve order
+    seen = set()
+    uniq = []
+    for p in pkgs:
+        if p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    pkgs = uniq
+
+    if pkgs:
+        sev = "high" if role == "server" else "medium"
+        add_finding(findings,
+                    id="UPD-001",
+                    severity=sev,
+                    title="Pending system updates available",
+                    description="Package manager reports pending updates. Apply updates according to maintenance policy.",
+                    evidence={"package_manager": pm, "count": len(pkgs), "sample": pkgs[:max_listed], "command": cmd_used},
+                    expected="no pending updates (or managed update window)",
+                    actual=f"{len(pkgs)} updates pending",
+                    recommendation="Review and apply updates using the system package manager; prioritize security updates.")
+
+    status = "ok"
+    if any(not e.get("recoverable", False) for e in errors):
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "updates-audit", "module_version": "0.1.0",
+          "status": status, "started_at": started_at, "finished_at": now_iso(),
+          "findings": findings, "errors": errors,
+          "summary": {**meta, "pending_updates": len(pkgs), "command": cmd_used}})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

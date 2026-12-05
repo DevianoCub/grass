@@ -451,3 +451,58 @@ checks = [
     assert_eq!(m.findings[0].id, "SYSCTL-001");
     assert_eq!(m.findings[0].evidence.as_ref().and_then(|e| e.extra.get("key")).and_then(|v| v.as_str()), Some("net.ipv4.conf.all.rp_filter"));
 }
+
+#[test]
+fn updates_audit_smoke_simulated() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src = repo.join("modules/updates-audit");
+    assert!(src.join("manifest.json").exists(), "updates-audit module missing");
+
+    let root = tmp_dir("updates");
+    let modules_dir = root.join("modules");
+    let mdir = modules_dir.join("updates-audit");
+    fs::create_dir_all(mdir.join("bin")).unwrap();
+    fs::copy(src.join("manifest.json"), mdir.join("manifest.json")).unwrap();
+    fs::copy(src.join("bin/updates-audit"), mdir.join("bin/updates-audit")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(mdir.join("bin/updates-audit")).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(mdir.join("bin/updates-audit"), perms).unwrap();
+    }
+
+    let profile_path = root.join("profile.toml");
+    fs::write(
+        &profile_path,
+        r#"
+profile = "test"
+target_role = "server"
+target_os = "linux"
+
+[modules.updates-audit]
+enabled = true
+
+[modules.updates-audit.config]
+package_manager = "pacman"
+simulate_output = "linux 6.9.1.arch1-1 -> 6.9.2.arch1-1\nopenssl 3.3.0-1 -> 3.3.0-2\n"
+"#,
+    )
+    .unwrap();
+
+    let report = run_scan(ScanOptions {
+        profile_path: &profile_path,
+        modules_dir: &modules_dir,
+        audit_log_path: None,
+    })
+    .unwrap();
+
+    assert_eq!(report.summary.error, 0);
+    assert_eq!(report.summary.warning, 1);
+    let m = &report.modules[0];
+    assert_eq!(m.module_id, "updates-audit");
+    assert_eq!(m.findings.len(), 1);
+    assert_eq!(m.findings[0].id, "UPD-001");
+    assert_eq!(m.findings[0].severity, grass_module_api::Severity::High);
+    assert_eq!(m.findings[0].evidence.as_ref().and_then(|e| e.extra.get("count")).and_then(|v| v.as_i64()), Some(2));
+}
