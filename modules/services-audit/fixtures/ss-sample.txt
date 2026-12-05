@@ -1,0 +1,3 @@
+tcp   LISTEN 0      4096    0.0.0.0:22      0.0.0.0:*    users:(("sshd",pid=1,fd=3)) ino:1 sk:1 cgroup:/ <-> 
+tcp   LISTEN 0      4096    127.0.0.1:631   0.0.0.0:*    users:(("cupsd",pid=2,fd=7)) ino:2 sk:2 cgroup:/ <->
+udp   UNCONN 0      0       0.0.0.0:5353    0.0.0.0:*    users:(("mdns",pid=3,fd=5)) ino:3 sk:3 cgroup:/ <->

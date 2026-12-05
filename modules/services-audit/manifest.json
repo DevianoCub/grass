@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "id": "services-audit",
+  "version": "0.1.0",
+  "name": "Services Audit",
+  "description": "Reports listening network services and flags unexpected public listeners",
+  "type": "audit",
+  "entrypoint": "./bin/services-audit",
+  "supported_targets": [
+    { "os": "linux", "distro": "ubuntu", "versions": ["24.04"], "roles": ["desktop", "server"] }
+  ],
+  "privileges": {
+    "required": false,
+    "mode": "unprivileged",
+    "capabilities": [],
+    "paths_read": ["/proc/net/tcp", "/proc/net/udp"],
+    "paths_write": [],
+    "commands": ["ss"]
+  },
+  "timeout_ms": 30000,
+  "tags": ["services", "network", "audit"]
+}

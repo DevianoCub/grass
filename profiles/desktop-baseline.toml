@@ -37,3 +37,11 @@ required = false
 
 [modules.ssh-private-keys-audit.config]
 paths = ["/etc/ssh", "/home", "/root/.ssh"]
+
+[modules.services-audit]
+enabled = true
+required = false
+
+[modules.services-audit.config]
+allowed_public_tcp_ports = []
+allowed_public_udp_ports = []

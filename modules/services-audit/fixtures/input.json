@@ -1,0 +1,1 @@
+{"contract_version":"1.0","module_id":"services-audit","mode":"check","target":{"os":"linux","distro":"ubuntu","role":"server","profile":"server-baseline"},"config":{"allowed_public_tcp_ports":[22],"allowed_public_udp_ports":[]},"limits":{"timeout_ms":30000,"max_output_bytes":1048576}}
