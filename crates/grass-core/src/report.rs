@@ -99,6 +99,75 @@ impl ScanReport {
         })
     }
 
+    pub fn to_html(&self) -> String {
+        fn esc(s: &str) -> String {
+            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+        }
+        let mut out = String::new();
+        out.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+        out.push_str("<title>grass scan report</title><style>");
+        out.push_str("body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#0f141a;color:#d7dde5;margin:0;padding:24px;line-height:1.45}");
+        out.push_str(".wrap{max-width:1200px;margin:0 auto}.muted{color:#93a1b1}h1,h2,h3{margin:0 0 12px 0}h1{font-size:24px}h2{font-size:16px;margin-top:24px}h3{font-size:14px;margin-top:16px}");
+        out.push_str(".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}.card{background:#151c24;border:1px solid #263241;border-radius:8px;padding:12px}");
+        out.push_str(".label{font-size:12px;color:#93a1b1}.value{font-size:22px;margin-top:6px}");
+        out.push_str("table{width:100%;border-collapse:collapse;margin-top:8px;background:#151c24;border:1px solid #263241}th,td{padding:8px 10px;border-bottom:1px solid #223041;vertical-align:top;text-align:left;font-size:13px}th{color:#93a1b1;font-weight:600}");
+        out.push_str(".ok{color:#7ee787}.warning,.medium{color:#f2cc60}.error,.high,.critical{color:#ff7b72}.skipped,.info,.low{color:#93a1b1}");
+        out.push_str("pre{white-space:pre-wrap;word-break:break-word;background:#10161d;border:1px solid #223041;padding:10px;border-radius:6px}");
+        out.push_str("</style></head><body><div class=\"wrap\">");
+        out.push_str("<h1>grass scan report</h1>");
+        out.push_str(&format!("<div class=\"muted\">Scan: {} | Profile: {} ({}) | Core: {}</div>", esc(&self.scan_id), esc(&self.profile), esc(&self.target_role), esc(&self.core_version)));
+        out.push_str("<div class=\"grid\">");
+        for (label, value) in [
+            ("Modules", self.summary.total_modules.to_string()),
+            ("OK", self.summary.ok.to_string()),
+            ("Warning", self.summary.warning.to_string()),
+            ("Error", self.summary.error.to_string()),
+            ("Skipped", self.summary.skipped.to_string()),
+            ("Incomplete", self.summary.incomplete.to_string()),
+            ("Findings", self.summary.findings_total.to_string()),
+        ] {
+            out.push_str(&format!("<div class=\"card\"><div class=\"label\">{}</div><div class=\"value\">{}</div></div>", label, esc(&value)));
+        }
+        out.push_str("</div>");
+
+        out.push_str("<h2>Modules</h2><table><thead><tr><th>Status</th><th>Module</th><th>Version</th><th>Duration</th><th>Findings</th><th>Errors</th></tr></thead><tbody>");
+        for m in &self.modules {
+            let st = status_key(&m.status);
+            let inc = if m.incomplete { " <span class=\"warning\">[INCOMPLETE]</span>" } else { "" };
+            out.push_str(&format!("<tr><td class=\"{}\">{}{}</td><td>{}</td><td>{}</td><td>{} ms</td><td>{}</td><td>{}</td></tr>",
+                st, esc(st), inc, esc(&m.module_id), esc(&m.module_version), m.duration_ms, m.findings.len(), m.errors.len()));
+        }
+        out.push_str("</tbody></table>");
+
+        out.push_str("<h2>Findings</h2><table><thead><tr><th>Severity</th><th>ID</th><th>Module</th><th>Title</th><th>Recommendation</th></tr></thead><tbody>");
+        for m in &self.modules {
+            for f in &m.findings {
+                let sev = severity_key(&f.severity);
+                out.push_str(&format!("<tr><td class=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}<div class=\"muted\">{}</div></td><td>{}</td></tr>",
+                    sev, esc(sev), esc(&f.id), esc(&m.module_id), esc(&f.title), esc(f.description.as_deref().unwrap_or("")), esc(&f.recommendation)));
+            }
+        }
+        if self.summary.findings_total == 0 {
+            out.push_str("<tr><td colspan=\"5\" class=\"muted\">No findings</td></tr>");
+        }
+        out.push_str("</tbody></table>");
+
+        out.push_str("<h2>Errors / Notes</h2>");
+        let mut any = false;
+        for m in &self.modules {
+            if m.errors.is_empty() { continue; }
+            any = true;
+            out.push_str(&format!("<h3>{}</h3><pre>", esc(&m.module_id)));
+            for e in &m.errors {
+                out.push_str(&format!("[{}] {}{}\n", esc(&e.code), esc(&e.message), e.path.as_ref().map(|p| format!(" ({})", esc(p))).unwrap_or_default()));
+            }
+            out.push_str("</pre>");
+        }
+        if !any { out.push_str("<div class=\"muted\">No module errors.</div>"); }
+        out.push_str("</div></body></html>");
+        out
+    }
+
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         if !self.scan_id.is_empty() {
