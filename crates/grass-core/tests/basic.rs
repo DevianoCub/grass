@@ -506,3 +506,36 @@ simulate_output = "linux 6.9.1.arch1-1 -> 6.9.2.arch1-1\nopenssl 3.3.0-1 -> 3.3.
     assert_eq!(m.findings[0].severity, grass_module_api::Severity::High);
     assert_eq!(m.findings[0].evidence.as_ref().and_then(|e| e.extra.get("count")).and_then(|v| v.as_i64()), Some(2));
 }
+
+#[test]
+fn diff_reports_detects_new_and_resolved() {
+    use grass_core::diff::diff_reports;
+    use grass_core::report::{ModuleReport, ScanReport};
+    use grass_module_api::{Finding, ModuleStatus, Remediation, Severity};
+
+    let f = |id: &str, sev: Severity| Finding {
+        id: id.to_string(),
+        severity: sev,
+        title: "t".into(),
+        description: None,
+        evidence: None,
+        expected: None,
+        actual: Some("a".into()),
+        recommendation: "r".into(),
+        remediation: Remediation { supported: false, kind: "none".into() },
+        references: vec![],
+        tags: vec![],
+    };
+    let old = ScanReport::from_modules("p".into(), "desktop".into(), vec![ModuleReport {
+        module_id: "m".into(), module_version: "0.1.0".into(), status: ModuleStatus::Warning,
+        findings: vec![f("A", Severity::High)], errors: vec![], duration_ms: 1, incomplete: false,
+    }], "s1".into(), 1, 2);
+    let new = ScanReport::from_modules("p".into(), "desktop".into(), vec![ModuleReport {
+        module_id: "m".into(), module_version: "0.1.0".into(), status: ModuleStatus::Warning,
+        findings: vec![f("B", Severity::Medium)], errors: vec![], duration_ms: 1, incomplete: false,
+    }], "s2".into(), 3, 4);
+    let d = diff_reports(&old, &new);
+    assert_eq!(d.summary.new, 1);
+    assert_eq!(d.summary.resolved, 1);
+    assert_eq!(d.summary.changed, 0);
+}
