@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -49,12 +48,12 @@ def parse_ss(output):
         # Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
         if len(parts) < 6:
             continue
-        netid, state, recvq, sendq, local, peer = parts[:6]
+        netid, state, _recvq, _sendq, local, peer = parts[:6]
         rest = " ".join(parts[6:])
         proc = None
         if 'users:((' in rest:
             try:
-                proc = rest.split('users:(("',1)[1].split('"',1)[0]
+                proc = rest.split('users:(("', 1)[1].split('"', 1)[0]
             except Exception:
                 proc = rest
         addr = local
@@ -69,8 +68,10 @@ def parse_ss(output):
             if ':' in local:
                 addr, port_s = local.rsplit(':', 1)
                 port = int(port_s) if port_s.isdigit() else None
+        proto = "tcp" if netid.startswith("tcp") else "udp" if netid.startswith("udp") else netid
         items.append({
             "netid": netid,
+            "proto": proto,
             "state": state,
             "local_address": addr,
             "port": port,
@@ -84,6 +85,43 @@ def parse_ss(output):
 
 def is_public(addr):
     return addr in ("0.0.0.0", "::", "*", "")
+
+
+def normalize_process(proc):
+    if not proc:
+        return None
+    # ss sometimes prefixes with '.' in constrained views; keep as-is but trim whitespace
+    return str(proc).strip() or None
+
+
+def rule_matches(rule, proto, port, process):
+    rp = rule.get("proto")
+    if rp and str(rp).lower() != proto:
+        return False
+    rport = rule.get("port")
+    if rport is not None and int(rport) != port:
+        return False
+    rproc = rule.get("process")
+    if rproc:
+        if process is None:
+            return False
+        if str(rproc) != process:
+            return False
+    # rule with no fields is ignored
+    if rp is None and rport is None and not rproc:
+        return False
+    return True
+
+
+def is_allowed(proto, port, process, allowed_tcp, allowed_udp, allowed_rules):
+    if proto == "tcp" and port in allowed_tcp:
+        return True
+    if proto == "udp" and port in allowed_udp:
+        return True
+    for rule in allowed_rules:
+        if isinstance(rule, dict) and rule_matches(rule, proto, port, process):
+            return True
+    return False
 
 
 def main():
@@ -101,7 +139,10 @@ def main():
     role = target.get("role", "desktop")
     allowed_tcp = set(int(p) for p in config.get("allowed_public_tcp_ports", []))
     allowed_udp = set(int(p) for p in config.get("allowed_public_udp_ports", []))
-    ignore_processes = set(config.get("ignore_processes", []))
+    allowed_rules = config.get("allowed_rules", []) or []
+    ignore_processes = set(str(p) for p in config.get("ignore_processes", []))
+    ignore_ports = set(int(p) for p in config.get("ignore_ports", []))
+    ignore_addresses = set(str(a) for a in config.get("ignore_addresses", []))
     max_findings = int(config.get("max_findings", 50))
 
     findings = []
@@ -121,29 +162,73 @@ def main():
         return 0
 
     listeners = parse_ss(out)
-    public = []
+
+    # Group public listeners by (proto, port, process) to avoid duplicate findings for v4/v6 binds.
+    grouped = {}
+    public_count = 0
     for it in listeners:
-        if not is_public(it["local_address"]):
-            continue
         if it["port"] is None:
             continue
-        if it.get("process") and it["process"] in ignore_processes:
+        if not is_public(it["local_address"]):
             continue
-        proto = "tcp" if it["netid"].startswith("tcp") else "udp" if it["netid"].startswith("udp") else it["netid"]
-        allowed = (proto == "tcp" and it["port"] in allowed_tcp) or (proto == "udp" and it["port"] in allowed_udp)
-        item = {**it, "proto": proto, "allowed": allowed}
-        public.append(item)
-        if (not allowed) and len([f for f in findings if f["id"] == "SVC-001"]) < max_findings:
-            sev = "high" if role == "server" else "medium"
-            add_finding(findings,
-                        id="SVC-001",
-                        severity=sev,
-                        title="Unexpected public listening service",
-                        description="Service is listening on a public address and is not in the profile allowlist.",
-                        evidence={"proto": proto, "address": it["local_address"], "port": it["port"], "process": it.get("process"), "local": it["local"]},
-                        expected="only explicitly allowed services listen on public interfaces",
-                        actual=f"{proto} {it['local']} process={it.get('process')}",
-                        recommendation="Bind the service to localhost or restrict access via firewall; add to allowlist only if intentionally exposed.")
+        proc = normalize_process(it.get("process"))
+        if proc and proc in ignore_processes:
+            continue
+        if it["port"] in ignore_ports:
+            continue
+        if it["local_address"] in ignore_addresses or it["local"] in ignore_addresses:
+            continue
+        public_count += 1
+        key = (it["proto"], it["port"], proc or "")
+        g = grouped.setdefault(key, {
+            "proto": it["proto"],
+            "port": it["port"],
+            "process": proc,
+            "addresses": [],
+            "locals": [],
+            "states": set(),
+            "netids": set(),
+        })
+        if it["local_address"] not in g["addresses"]:
+            g["addresses"].append(it["local_address"])
+        if it["local"] not in g["locals"]:
+            g["locals"].append(it["local"])
+        if it.get("state"):
+            g["states"].add(it["state"])
+        if it.get("netid"):
+            g["netids"].add(it["netid"])
+
+    groups = list(grouped.values())
+    groups.sort(key=lambda g: (g["proto"], g["port"], g["process"] or ""))
+
+    unexpected = 0
+    for g in groups:
+        allowed = is_allowed(g["proto"], g["port"], g["process"], allowed_tcp, allowed_udp, allowed_rules)
+        g["allowed"] = allowed
+        if allowed:
+            continue
+        unexpected += 1
+        if len([f for f in findings if f["id"] == "SVC-001"]) >= max_findings:
+            continue
+        sev = "high" if role == "server" else "medium"
+        add_finding(
+            findings,
+            id="SVC-001",
+            severity=sev,
+            title="Unexpected public listening service",
+            description="Service is listening on a public address and is not in the profile allowlist.",
+            evidence={
+                "proto": g["proto"],
+                "port": g["port"],
+                "process": g["process"],
+                "addresses": g["addresses"],
+                "locals": g["locals"],
+                "states": sorted(g["states"]),
+            },
+            expected="only explicitly allowed services listen on public interfaces",
+            actual=f"{g['proto']} port={g['port']} process={g['process']} addrs={','.join(g['addresses'])}",
+            recommendation="Bind the service to localhost or restrict access via firewall; add to allowlist only if intentionally exposed.",
+        )
 
     status = "ok"
     if any(not e.get("recoverable", False) for e in errors):
@@ -151,10 +236,22 @@ def main():
     elif findings or errors:
         status = "warning"
 
-    emit({"contract_version": "1.0", "module_id": "services-audit", "module_version": "0.1.0",
-          "status": status, "started_at": started_at, "finished_at": now_iso(),
-          "findings": findings, "errors": errors,
-          "summary": {"listeners_total": len(listeners), "public_listeners": len(public), "unexpected_public": len([x for x in public if not x['allowed']])}})
+    emit({
+        "contract_version": "1.0",
+        "module_id": "services-audit",
+        "module_version": "0.1.0",
+        "status": status,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "findings": findings,
+        "errors": errors,
+        "summary": {
+            "listeners_total": len(listeners),
+            "public_listeners": public_count,
+            "public_groups": len(groups),
+            "unexpected_public": unexpected,
+        },
+    })
     return 0
 
 
