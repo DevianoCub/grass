@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+
+
+def load_input():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def add_finding(findings, **kw):
+    kw.setdefault("description", "")
+    kw.setdefault("references", [])
+    kw.setdefault("tags", ["services", "network"])
+    kw.setdefault("remediation", {"supported": False, "kind": "none"})
+    findings.append(kw)
+
+
+def run_cmd(cmd):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        return p.returncode, p.stdout
+    except Exception as e:
+        return 127, str(e)
+
+
+def parse_ss(output):
+    # expects ss -H -tulpen output
+    items = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        # Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+        if len(parts) < 6:
+            continue
+        netid, state, recvq, sendq, local, peer = parts[:6]
+        rest = " ".join(parts[6:])
+        proc = None
+        if 'users:((' in rest:
+            try:
+                proc = rest.split('users:(("',1)[1].split('"',1)[0]
+            except Exception:
+                proc = rest
+        addr = local
+        port = None
+        if local.startswith('['):
+            # [::]:22
+            if ']:' in local:
+                addr, port_s = local.rsplit(':', 1)
+                addr = addr.strip('[]')
+                port = int(port_s) if port_s.isdigit() else None
+        else:
+            if ':' in local:
+                addr, port_s = local.rsplit(':', 1)
+                port = int(port_s) if port_s.isdigit() else None
+        items.append({
+            "netid": netid,
+            "state": state,
+            "local_address": addr,
+            "port": port,
+            "local": local,
+            "peer": peer,
+            "process": proc,
+            "raw": line[:500],
+        })
+    return items
+
+
+def is_public(addr):
+    return addr in ("0.0.0.0", "::", "*", "")
+
+
+def main():
+    started_at = now_iso()
+    try:
+        inp = load_input()
+    except Exception as e:
+        emit({"contract_version": "1.0", "module_id": "services-audit", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "INPUT_INVALID_JSON", "message": str(e), "path": None, "recoverable": False}]})
+        return 0
+
+    config = inp.get("config") or {}
+    target = inp.get("target") or {}
+    role = target.get("role", "desktop")
+    allowed_tcp = set(int(p) for p in config.get("allowed_public_tcp_ports", []))
+    allowed_udp = set(int(p) for p in config.get("allowed_public_udp_ports", []))
+    ignore_processes = set(config.get("ignore_processes", []))
+    max_findings = int(config.get("max_findings", 50))
+
+    findings = []
+    errors = []
+    ss = shutil.which("ss")
+    if not ss:
+        emit({"contract_version": "1.0", "module_id": "services-audit", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "SS_NOT_FOUND", "message": "ss command not found", "path": None, "recoverable": False}]})
+        return 0
+
+    rc, out = run_cmd([ss, "-H", "-tulpen"])
+    if rc != 0:
+        emit({"contract_version": "1.0", "module_id": "services-audit", "module_version": "0.1.0",
+              "status": "error", "started_at": started_at, "finished_at": now_iso(), "findings": [],
+              "errors": [{"code": "SS_FAILED", "message": f"ss failed: rc={rc}", "path": ss, "recoverable": True}]})
+        return 0
+
+    listeners = parse_ss(out)
+    public = []
+    for it in listeners:
+        if not is_public(it["local_address"]):
+            continue
+        if it["port"] is None:
+            continue
+        if it.get("process") and it["process"] in ignore_processes:
+            continue
+        proto = "tcp" if it["netid"].startswith("tcp") else "udp" if it["netid"].startswith("udp") else it["netid"]
+        allowed = (proto == "tcp" and it["port"] in allowed_tcp) or (proto == "udp" and it["port"] in allowed_udp)
+        item = {**it, "proto": proto, "allowed": allowed}
+        public.append(item)
+        if (not allowed) and len([f for f in findings if f["id"] == "SVC-001"]) < max_findings:
+            sev = "high" if role == "server" else "medium"
+            add_finding(findings,
+                        id="SVC-001",
+                        severity=sev,
+                        title="Unexpected public listening service",
+                        description="Service is listening on a public address and is not in the profile allowlist.",
+                        evidence={"proto": proto, "address": it["local_address"], "port": it["port"], "process": it.get("process"), "local": it["local"]},
+                        expected="only explicitly allowed services listen on public interfaces",
+                        actual=f"{proto} {it['local']} process={it.get('process')}",
+                        recommendation="Bind the service to localhost or restrict access via firewall; add to allowlist only if intentionally exposed.")
+
+    status = "ok"
+    if any(not e.get("recoverable", False) for e in errors):
+        status = "error"
+    elif findings or errors:
+        status = "warning"
+
+    emit({"contract_version": "1.0", "module_id": "services-audit", "module_version": "0.1.0",
+          "status": status, "started_at": started_at, "finished_at": now_iso(),
+          "findings": findings, "errors": errors,
+          "summary": {"listeners_total": len(listeners), "public_listeners": len(public), "unexpected_public": len([x for x in public if not x['allowed']])}})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
