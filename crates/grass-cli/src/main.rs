@@ -18,6 +18,15 @@ enum Commands {
         #[command(subcommand)]
         command: ModuleCommands,
     },
+    /// Check module readiness (entrypoint/commands/paths)
+    Doctor {
+        /// Modules directory
+        #[arg(long, default_value = "modules")]
+        modules_dir: PathBuf,
+        /// Output format
+        #[arg(long, default_value = "text")]
+        format: OutputFormat,
+    },
     /// Run security scan using a profile
     Scan {
         /// Path to profile TOML file
@@ -93,6 +102,21 @@ fn run() -> Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+        },
+        Commands::Doctor { modules_dir, format } => {
+            let report = grass_core::doctor::run_doctor(&modules_dir)?;
+            let rendered = match format {
+                OutputFormat::Text => report.to_text(),
+                OutputFormat::Json => serde_json::to_string_pretty(&report)?,
+            };
+            println!("{rendered}");
+            if report.summary.error > 0 {
+                return Ok(ExitCode::from(2));
+            }
+            if report.summary.warning > 0 {
+                return Ok(ExitCode::from(1));
+            }
+            Ok(ExitCode::SUCCESS)
         },
         Commands::Scan {
             profile,
