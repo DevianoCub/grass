@@ -120,6 +120,7 @@ function renderSummary() {
     ['Total modules', s.total_modules ?? 0, 'Discovered in scan'],
     ['OK', s.ok ?? 0, 'Completed without errors'],
     ['Warnings', s.warning ?? 0, 'Recoverable issues'],
+    ['Incomplete', s.incomplete ?? 0, 'Partial checks (permissions/tools)'],
     ['Errors', s.error ?? 0, 'Execution failures'],
     ['Findings', s.findings_total ?? 0, 'Audit findings'],
   ];
@@ -130,7 +131,7 @@ function renderSummary() {
   const tbody = $('#modules-results-table tbody');
   tbody.innerHTML = (report.modules || []).map(m => `
     <tr>
-      <td class="${statusClass(m.status)}">${esc(m.status)}</td>
+      <td class="${statusClass(m.status)}">${esc(m.status)}${m.incomplete ? ' <span class="pill pill-warn">incomplete</span>' : ''}</td>
       <td class="mono">${esc(m.module_id)}</td>
       <td>${esc(m.module_version)}</td>
       <td>${esc(m.duration_ms)} ms</td>

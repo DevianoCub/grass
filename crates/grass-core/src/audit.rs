@@ -62,6 +62,7 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
                 findings: Vec::new(),
                 errors: Vec::new(),
                 duration_ms: 0,
+                incomplete: false,
             };
             write_audit_log(opts.audit_log_path, &profile_name, &report);
             on_event(ScanEvent::ModuleFinished {
@@ -128,6 +129,7 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
                     recoverable: false,
                 }).collect(),
                 duration_ms: 0,
+                incomplete: false,
             };
             write_audit_log(opts.audit_log_path, &profile_name, &report);
             on_event(ScanEvent::ModuleFinished {
@@ -170,6 +172,7 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
             findings,
             errors,
             duration_ms: exec.duration_ms,
+            incomplete: has_recoverable,
         };
         write_audit_log(opts.audit_log_path, &profile_name, &report);
         on_event(ScanEvent::ModuleFinished {
