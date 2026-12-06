@@ -166,6 +166,16 @@ pub struct Remediation {
     pub supported: bool,
     #[serde(default = "default_remediation_kind")]
     pub kind: String,
+    #[serde(default)]
+    pub requires_root: bool,
+    #[serde(default)]
+    pub dry_run: Option<String>,
+    #[serde(default)]
+    pub apply: Option<String>,
+    #[serde(default)]
+    pub rollback: Option<String>,
+    #[serde(default)]
+    pub risk: Option<String>,
 }
 
 fn default_remediation_kind() -> String {
@@ -177,6 +187,11 @@ impl Default for Remediation {
         Self {
             supported: false,
             kind: default_remediation_kind(),
+            requires_root: false,
+            dry_run: None,
+            apply: None,
+            rollback: None,
+            risk: None,
         }
     }
 }

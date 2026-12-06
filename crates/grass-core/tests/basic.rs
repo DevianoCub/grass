@@ -522,7 +522,7 @@ fn diff_reports_detects_new_and_resolved() {
         expected: None,
         actual: Some("a".into()),
         recommendation: "r".into(),
-        remediation: Remediation { supported: false, kind: "none".into() },
+        remediation: Remediation::default(),
         references: vec![],
         tags: vec![],
     };

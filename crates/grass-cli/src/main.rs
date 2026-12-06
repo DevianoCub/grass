@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use grass_core::{discover_modules, run_scan, ScanOptions};
 use grass_core::report::ScanReport;
 use grass_core::diff::diff_reports;
+use grass_core::plan::build_plan;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -37,6 +38,18 @@ enum Commands {
         /// New report JSON
         #[arg(long)]
         new: PathBuf,
+        /// Output format
+        #[arg(long, default_value = "text")]
+        format: OutputFormat,
+    },
+    /// Build remediation plan from a JSON scan report (dry-run, no changes)
+    Plan {
+        /// Scan report JSON path
+        #[arg(long)]
+        report: PathBuf,
+        /// Show only findings with remediation.supported=true
+        #[arg(long, default_value_t = false)]
+        only_supported: bool,
         /// Output format
         #[arg(long, default_value = "text")]
         format: OutputFormat,
@@ -142,6 +155,17 @@ fn run() -> Result<ExitCode> {
                 OutputFormat::Text => report.to_text(),
                 OutputFormat::Json => serde_json::to_string_pretty(&report)?,
                 OutputFormat::Html => report.to_text(),
+            };
+            println!("{rendered}");
+            Ok(ExitCode::SUCCESS)
+        },
+        Commands::Plan { report, only_supported, format } => {
+            let scan: ScanReport = serde_json::from_str(&std::fs::read_to_string(&report)?)?;
+            let plan = build_plan(&scan, only_supported);
+            let rendered = match format {
+                OutputFormat::Text => plan.to_text(),
+                OutputFormat::Json => serde_json::to_string_pretty(&plan)?,
+                OutputFormat::Html => plan.to_text(),
             };
             println!("{rendered}");
             Ok(ExitCode::SUCCESS)

@@ -122,6 +122,8 @@ def main():
             ok = str(raw) == str(expected)
         if not ok:
             op_text = {"eq": "==", "ne": "!=", "ge": ">=", "le": "<="}.get(op, op)
+            apply_cmd = f"sysctl -w {key}={expected} && echo '{key} = {expected}' >> /etc/sysctl.d/99-grass-hardening.conf"
+            dry_cmd = f"echo '{key} = {expected}' # would apply (requires root)"
             add_finding(findings,
                         id="SYSCTL-001",
                         severity=severity,
@@ -130,7 +132,16 @@ def main():
                         evidence={"key": key, "observed": raw, "source": source},
                         expected=f"{key} {op_text} {expected}",
                         actual=f"{key} = {raw}",
-                        recommendation=f"Set {key} to a value satisfying '{op_text} {expected}' via sysctl configuration (audit-only; no changes applied).")
+                        recommendation=f"Set {key} to a value satisfying '{op_text} {expected}' via sysctl configuration.",
+                        remediation={
+                            "supported": True,
+                            "kind": "command",
+                            "requires_root": True,
+                            "dry_run": dry_cmd,
+                            "apply": apply_cmd,
+                            "rollback": f"sysctl -w {key}={raw}",
+                            "risk": "low; runtime sysctl change + persistent conf line (review before apply)"
+                        })
 
     status = "ok"
     if any(not e.get("recoverable", False) for e in errors):

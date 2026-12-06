@@ -2,6 +2,7 @@ pub mod audit;
 pub mod config;
 pub mod diff;
 pub mod doctor;
+pub mod plan;
 pub mod registry;
 pub mod report;
 pub mod runner;
