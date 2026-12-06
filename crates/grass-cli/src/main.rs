@@ -4,6 +4,7 @@ use grass_core::{discover_modules, run_scan, ScanOptions};
 use grass_core::report::ScanReport;
 use grass_core::diff::diff_reports;
 use grass_core::plan::build_plan;
+use grass_core::fix::run_fix;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -50,6 +51,24 @@ enum Commands {
         /// Show only findings with remediation.supported=true
         #[arg(long, default_value_t = false)]
         only_supported: bool,
+        /// Output format
+        #[arg(long, default_value = "text")]
+        format: OutputFormat,
+    },
+    /// Execute remediation actions from a scan report (dry-run by default)
+    Fix {
+        /// Scan report JSON path
+        #[arg(long)]
+        report: PathBuf,
+        /// Apply changes (default is dry-run)
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        /// Comma-separated filter (finding id, module:finding, or module id)
+        #[arg(long)]
+        only: Option<String>,
+        /// Allow non-command kinds / root checks override (dangerous)
+        #[arg(long, default_value_t = false)]
+        allow_unsafe: bool,
         /// Output format
         #[arg(long, default_value = "text")]
         format: OutputFormat,
@@ -168,6 +187,26 @@ fn run() -> Result<ExitCode> {
                 OutputFormat::Html => plan.to_text(),
             };
             println!("{rendered}");
+            Ok(ExitCode::SUCCESS)
+        },
+        Commands::Fix { report, apply, only, allow_unsafe, format } => {
+            let scan: ScanReport = serde_json::from_str(&std::fs::read_to_string(&report)?)?;
+            let only_vec = only
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            let result = run_fix(&scan, &only_vec, apply, allow_unsafe);
+            let rendered = match format {
+                OutputFormat::Text => result.to_text(),
+                OutputFormat::Json => serde_json::to_string_pretty(&result)?,
+                OutputFormat::Html => result.to_text(),
+            };
+            println!("{rendered}");
+            if result.summary.failed > 0 {
+                return Ok(ExitCode::from(2));
+            }
             Ok(ExitCode::SUCCESS)
         },
         Commands::Scan {
