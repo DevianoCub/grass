@@ -163,16 +163,18 @@ function renderFindings() {
     return hay.includes(q);
   });
   const tbody = $('#findings-table tbody');
-  tbody.innerHTML = rows.map(({ module, finding }, idx) => `
+  tbody.innerHTML = rows.map(({ module, finding }, idx) => {
+    const actionable = !!(finding.remediation && finding.remediation.supported);
+    return `
     <tr data-idx="${idx}" class="finding-row">
-      <td>${sevBadge(finding.severity)}</td>
+      <td>${sevBadge(finding.severity)}${actionable ? ' <span class="pill pill-warn">fixable</span>' : ''}</td>
       <td class="mono">${esc(module)}</td>
       <td class="mono">${esc(finding.id)}</td>
       <td>${esc(finding.title)}</td>
       <td class="mono">${esc(JSON.stringify(finding.evidence || {}))}</td>
       <td>${esc(finding.recommendation || '')}</td>
-    </tr>
-  `).join('') || `<tr><td colspan="6" class="muted">No findings match the current filter.</td></tr>`;
+    </tr>`;
+  }).join('') || `<tr><td colspan="6" class="muted">No findings match the current filter.</td></tr>`;
 
   tbody.querySelectorAll('.finding-row').forEach((tr, i) => {
     tr.addEventListener('click', () => {
@@ -424,6 +426,16 @@ async function init() {
   const planBtn = $('#btn-plan'); if (planBtn) planBtn.addEventListener('click', () => loadPlan().catch(e=>toast(e.message)));
   const dryBtn = $('#btn-dryrun'); if (dryBtn) dryBtn.addEventListener('click', () => runFix(false).catch(e=>toast(e.message)));
   const applyBtn = $('#btn-apply'); if (applyBtn) applyBtn.addEventListener('click', () => runFix(true).catch(e=>toast(e.message)));
+  const useFindingBtn = $('#btn-use-finding');
+  if (useFindingBtn) useFindingBtn.addEventListener('click', () => {
+    const sel = state.selectedFinding;
+    if (!sel) { toast('Select a finding first'); return; }
+    const v = sel.module + ':' + (sel.finding?.id || '');
+    const input = $('#fix-only');
+    if (input) input.value = v;
+    setView('dashboard');
+    toast('Fix filter set: ' + v);
+  });
 
   try {
     await api('/api/health');
