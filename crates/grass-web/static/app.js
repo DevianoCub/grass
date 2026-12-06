@@ -308,6 +308,75 @@ async function loadSelectedScan() {
   renderFindings();
 }
 
+function currentScanId() {
+  const sel = document.querySelector('#history-select');
+  const id = sel ? sel.value : 'latest';
+  return (!id || id === 'latest') ? null : id;
+}
+
+async function loadPlan() {
+  const out = document.querySelector('#fix-output');
+  if (out) out.textContent = 'Loading plan...';
+  try {
+    const id = currentScanId();
+    const q = id ? ('?id=' + encodeURIComponent(id)) : '';
+    const data = await api('/api/plan' + q);
+    const p = data.plan;
+    if (!p) { out.textContent = data.error || 'No plan'; return; }
+    const lines = [];
+    lines.push('Fix plan for scan ' + p.scan_id + ' (' + p.profile + ')');
+    lines.push('Findings: ' + p.total_findings + ' | Actionable: ' + p.actionable);
+    (p.items || []).forEach((it, i) => {
+      lines.push('');
+      lines.push((i+1) + '. [' + it.severity + '] ' + it.module_id + ' ' + it.finding_id + ' - ' + it.title);
+      lines.push('   supported=' + it.supported + ' kind=' + it.kind + ' requires_root=' + it.requires_root);
+      if (it.dry_run) lines.push('   dry_run: ' + it.dry_run);
+      if (it.apply) lines.push('   apply: ' + it.apply);
+      if (it.risk) lines.push('   risk: ' + it.risk);
+    });
+    out.textContent = lines.join('\n');
+  } catch (e) { out.textContent = 'Plan failed: ' + e.message; }
+}
+
+async function runFix(apply) {
+  const out = document.querySelector('#fix-output');
+  const onlyRaw = document.querySelector('#fix-only')?.value || '';
+  const only = onlyRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const verify = !!document.querySelector('#fix-verify')?.checked;
+  if (apply) {
+    const ok = window.confirm('Apply selected remediations? This may change the system. Dry-run is recommended first.');
+    if (!ok) return;
+  }
+  if (out) out.textContent = apply ? 'Applying fixes...' : 'Running dry-run...';
+  try {
+    const body = { id: currentScanId(), only, apply, yes: apply, verify };
+    const data = await api('/api/fix', { method: 'POST', body: JSON.stringify(body) });
+    if (data.error) { out.textContent = data.error; return; }
+    const r = data.fix;
+    const lines = [];
+    lines.push('Fix report (' + r.mode + ', scan=' + r.scan_id + ')');
+    lines.push('Summary: total=' + r.summary.total + ' attempted=' + r.summary.attempted + ' succeeded=' + r.summary.succeeded + ' failed=' + r.summary.failed + ' skipped=' + r.summary.skipped);
+    (r.results || []).forEach(x => {
+      lines.push('');
+      lines.push('[' + x.status + '] ' + x.module_id + ' ' + x.finding_id + ' - ' + x.title);
+      if (x.command) lines.push('  cmd: ' + x.command);
+      if (x.message) lines.push('  note: ' + x.message);
+      if (x.exit_code !== null && x.exit_code !== undefined) lines.push('  exit: ' + x.exit_code);
+      if (x.output) lines.push('  output: ' + x.output);
+    });
+    if (data.verify_diff) {
+      const d = data.verify_diff;
+      lines.push('', '=== Post-fix verification ===');
+      lines.push('Diff: ' + d.old_scan_id + ' -> ' + d.new_scan_id);
+      lines.push('Summary: new=' + d.summary.new + ' resolved=' + d.summary.resolved + ' changed=' + d.summary.changed + ' unchanged=' + d.summary.unchanged);
+      (d.resolved_findings||[]).forEach(f => lines.push('  - ['+f.severity+'] '+f.module_id+' '+f.id+': '+f.title));
+      (d.new_findings||[]).forEach(f => lines.push('  + ['+f.severity+'] '+f.module_id+' '+f.id+': '+f.title));
+    }
+    out.textContent = lines.join('\n');
+    if (data.verified_report) { await loadHistory(); await loadLatest(); }
+  } catch (e) { out.textContent = 'Fix failed: ' + e.message; }
+}
+
 async function runDiff() {
   const oldId = document.querySelector('#diff-old')?.value;
   const newId = document.querySelector('#diff-new')?.value;
@@ -352,6 +421,9 @@ async function init() {
   $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
   const diffBtn = $('#run-diff');
   if (diffBtn) diffBtn.addEventListener('click', runDiff);
+  const planBtn = $('#btn-plan'); if (planBtn) planBtn.addEventListener('click', () => loadPlan().catch(e=>toast(e.message)));
+  const dryBtn = $('#btn-dryrun'); if (dryBtn) dryBtn.addEventListener('click', () => runFix(false).catch(e=>toast(e.message)));
+  const applyBtn = $('#btn-apply'); if (applyBtn) applyBtn.addEventListener('click', () => runFix(true).catch(e=>toast(e.message)));
 
   try {
     await api('/api/health');

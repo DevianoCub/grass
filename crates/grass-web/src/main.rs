@@ -8,6 +8,8 @@ use axum::{
 use clap::Parser;
 use grass_core::{discover_modules, run_scan_with_progress, ScanEvent, ScanOptions, ScanReport};
 use grass_core::diff::diff_reports;
+use grass_core::plan::build_plan;
+use grass_core::fix::run_fix;
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
@@ -146,6 +148,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/scans/latest/html", get(latest_scan_html))
         .route("/api/scans/status", get(scan_status))
         .route("/api/diff", get(diff_scans))
+        .route("/api/plan", get(get_plan))
+        .route("/api/fix", axum::routing::post(post_fix))
         .route("/api/scans/:id/html", get(get_scan_html))
         .route("/api/scans/:id", get(get_scan))
         .route("/api/audit-log", get(audit_log))
@@ -487,4 +491,85 @@ async fn audit_log(
         events = events.split_off(events.len() - q.limit);
     }
     Ok(Json(serde_json::json!({"events": events})))
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanQuery {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    only_supported: bool,
+}
+
+async fn get_plan(
+    State(state): State<AppState>,
+    Query(q): Query<PlanQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let report = if let Some(id) = q.id {
+        load_scan_by_id(&state, &id)?.map(|(_, r)| r)
+    } else {
+        state.latest.read().await.clone()
+    };
+    let Some(report) = report else {
+        return Ok(Json(serde_json::json!({"error":"no report","plan":null})));
+    };
+    let plan = build_plan(&report, q.only_supported);
+    Ok(Json(serde_json::json!({"plan": plan})))
+}
+
+#[derive(Debug, Deserialize)]
+struct FixRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    only: Vec<String>,
+    #[serde(default)]
+    apply: bool,
+    #[serde(default)]
+    yes: bool,
+    #[serde(default)]
+    allow_unsafe: bool,
+    #[serde(default)]
+    verify: bool,
+}
+
+async fn post_fix(
+    State(state): State<AppState>,
+    Json(req): Json<FixRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let report = if let Some(id) = req.id.clone() {
+        load_scan_by_id(&state, &id)?.map(|(_, r)| r)
+    } else {
+        state.latest.read().await.clone()
+    };
+    let Some(report) = report else {
+        return Ok(Json(serde_json::json!({"error":"no report","fix":null})));
+    };
+    if req.apply && !req.yes {
+        return Ok(Json(serde_json::json!({"error":"--apply requires yes confirmation","fix":null})));
+    }
+    let result = run_fix(&report, &req.only, req.apply, req.allow_unsafe);
+
+    let mut verify_diff = None;
+    let mut verified_report = None;
+    if req.verify {
+        let verify_profile = state.args.profiles_dir.join(format!("{}.toml", report.profile));
+        let profile_path = if verify_profile.exists() { verify_profile } else { state.args.profiles_dir.join("desktop-baseline.toml") };
+        let after = run_scan_with_progress(ScanOptions {
+            profile_path: &profile_path,
+            modules_dir: &state.args.modules_dir,
+            audit_log_path: Some(&state.args.reports_dir.join("audit.log.jsonl")),
+        }, |_| {})?;
+        verify_diff = Some(diff_reports(&report, &after));
+        *state.latest.write().await = Some(after.clone());
+        let id = format!("{}", now_ms());
+        let history_path = state.args.reports_dir.join(format!("scan-{id}.json"));
+        let latest_path = state.args.reports_dir.join("latest-report.json");
+        let payload = serde_json::to_string_pretty(&after)?;
+        std::fs::write(&history_path, &payload)?;
+        std::fs::write(&latest_path, &payload)?;
+        verified_report = Some(serde_json::json!({"id": id, "report": after}));
+    }
+
+    Ok(Json(serde_json::json!({"fix": result, "verify_diff": verify_diff, "verified_report": verified_report})))
 }

@@ -74,6 +74,20 @@
           <div class="panel-header"><h2>Module errors / incomplete notes</h2></div>
           <pre id="module-errors" class="pre muted">No module errors.</pre>
         </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Remediation (Plan / Fix)</h2>
+            <div class="controls">
+              <button id="btn-plan" class="btn">Plan</button>
+              <button id="btn-dryrun" class="btn">Dry-run</button>
+              <button id="btn-apply" class="btn">Apply selected</button>
+              <label class="field" style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" id="fix-verify"> <span>Verify after</span></label>
+            </div>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">Safe by default: dry-run does not apply. Apply requires confirmation and runs only supported command remediations.</div>
+          <textarea id="fix-only" class="input" rows="2" placeholder="Optional filter: module or module:FINDING (comma-separated)"></textarea>
+          <pre id="fix-output" class="pre muted">No remediation actions yet.</pre>
+        </div>
       </section>
 
       <section id="view-findings" class="view hidden">
