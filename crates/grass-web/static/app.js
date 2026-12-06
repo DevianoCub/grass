@@ -335,10 +335,16 @@ async function runDiff() {
 async function init() {
   $$('.nav-item').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#run-scan').addEventListener('click', runScan);
+  $('#export-json').addEventListener('click', () => {
+    const sel = $('#history-select');
+    const id = sel ? sel.value : 'latest';
+    const url = (!id || id === 'latest') ? '/api/scans/latest' : ('/api/scans/' + encodeURIComponent(id));
+    window.open(url, '_blank');
+  });
   $('#export-html').addEventListener('click', () => {
     const sel = $('#history-select');
     const id = sel ? sel.value : 'latest';
-    const url = (!id || id === 'latest') ? '/api/scans/latest/html' : `/api/scans/${encodeURIComponent(id)}/html`;
+    const url = (!id || id === 'latest') ? '/api/scans/latest/html' : ('/api/scans/' + encodeURIComponent(id) + '/html');
     window.open(url, '_blank');
   });
   $('#finding-search').addEventListener('input', renderFindings);
