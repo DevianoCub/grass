@@ -69,6 +69,15 @@ enum Commands {
         /// Allow non-command kinds / root checks override (dangerous)
         #[arg(long, default_value_t = false)]
         allow_unsafe: bool,
+        /// Run verification scan after actions and show diff
+        #[arg(long, default_value_t = false)]
+        verify: bool,
+        /// Profile path (required when --verify)
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        /// Modules directory (used when --verify)
+        #[arg(long, default_value = "modules")]
+        modules_dir: PathBuf,
         /// Output format
         #[arg(long, default_value = "text")]
         format: OutputFormat,
@@ -189,7 +198,7 @@ fn run() -> Result<ExitCode> {
             println!("{rendered}");
             Ok(ExitCode::SUCCESS)
         },
-        Commands::Fix { report, apply, only, allow_unsafe, format } => {
+        Commands::Fix { report, apply, only, allow_unsafe, verify, profile, modules_dir, format } => {
             let scan: ScanReport = serde_json::from_str(&std::fs::read_to_string(&report)?)?;
             let only_vec = only
                 .unwrap_or_default()
@@ -198,11 +207,40 @@ fn run() -> Result<ExitCode> {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
             let result = run_fix(&scan, &only_vec, apply, allow_unsafe);
-            let rendered = match format {
+            let mut rendered = match format {
                 OutputFormat::Text => result.to_text(),
                 OutputFormat::Json => serde_json::to_string_pretty(&result)?,
                 OutputFormat::Html => result.to_text(),
             };
+
+            if verify {
+                let profile = profile.ok_or_else(|| anyhow::anyhow!("--profile is required when --verify is set"))?;
+                let after = run_scan(ScanOptions {
+                    profile_path: &profile,
+                    modules_dir: &modules_dir,
+                    audit_log_path: None,
+                })?;
+                let diff = diff_reports(&scan, &after);
+                match format {
+                    OutputFormat::Text => {
+                        rendered.push_str("
+=== Post-fix verification ===
+");
+                        rendered.push_str(&diff.to_text());
+                    }
+                    OutputFormat::Json => {
+                        let combined = serde_json::json!({"fix": result, "verify_diff": diff});
+                        rendered = serde_json::to_string_pretty(&combined)?;
+                    }
+                    OutputFormat::Html => {
+                        rendered.push_str("
+=== Post-fix verification ===
+");
+                        rendered.push_str(&diff.to_text());
+                    }
+                }
+            }
+
             println!("{rendered}");
             if result.summary.failed > 0 {
                 return Ok(ExitCode::from(2));

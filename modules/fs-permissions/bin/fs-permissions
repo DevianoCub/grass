@@ -71,6 +71,15 @@ def check_path_perms(path, expected_mode_max, owner_uid, owner_gid, findings, fi
         problems.append(f"group gid {group} != {owner_gid}")
 
     if problems:
+        cmds=[]
+        if mode & ~expected_mode_max:
+            cmds.append(f"chmod {oct(expected_mode_max)[2:]} {path!r}")
+        if owner_uid is not None and owner != owner_uid:
+            chgrp = owner_gid if owner_gid is not None else group
+            cmds.append(f"chown {owner_uid}:{chgrp} {path!r}")
+        elif owner_gid is not None and group != owner_gid:
+            cmds.append(f"chgrp {owner_gid} {path!r}")
+        apply = " && ".join(cmds) if cmds else None
         add_finding(
             findings,
             id=f"{fid_prefix}-MODE",
@@ -81,6 +90,15 @@ def check_path_perms(path, expected_mode_max, owner_uid, owner_gid, findings, fi
             expected=f"mode<={oct(expected_mode_max)} uid={owner_uid} gid={owner_gid}",
             actual=f"mode={oct(mode)} uid={owner} gid={group}",
             recommendation=f"Restrict permissions/ownership for {path}.",
+            remediation={
+                "supported": bool(apply),
+                "kind": "command",
+                "requires_root": True,
+                "dry_run": f"stat -c '%a %u %g %n' {path!r}",
+                "apply": apply,
+                "rollback": f"chmod {oct(mode)[2:]} {path!r} && chown {owner}:{group} {path!r}",
+                "risk": "medium; changes permissions/ownership on critical system file"
+            },
         )
 
 
@@ -198,6 +216,15 @@ def main():
                 actual=f"{shell_total} SUID/SGID shell scripts found",
                 recommendation="Remove SUID/SGID bits from shell scripts; use a compiled wrapper or redesign privilege model.",
                 tags=["filesystem", "permissions", "suid", "shell"],
+                remediation={
+                    "supported": True,
+                    "kind": "command",
+                    "requires_root": True,
+                    "dry_run": f"find {root!s} -xdev -type f -perm /6000 -name '*.sh' -ls | head -n 50",
+                    "apply": None,
+                    "rollback": None,
+                    "risk": "medium; review each file before removing suid/sgid bits"
+                },
             )
         if total:
             add_finding(
@@ -235,6 +262,11 @@ def main():
                 if len(examples) < ww_example_limit:
                     examples.append({"path": full, "mode": oct(mode), "type": "dir" if stat.S_ISDIR(mode_raw) else "file"})
         if total:
+            example_paths = [e.get("path") for e in examples if e.get("path")]
+            apply = None
+            if example_paths:
+                quoted = " ".join("'" + p.replace("'", "'\"'\"'") + "'" for p in example_paths)
+                apply = f"chmod o-w {quoted}"
             add_finding(
                 findings,
                 id="FSP-WW",
@@ -246,6 +278,15 @@ def main():
                 actual=f"{total} world-writable paths found",
                 recommendation="Review listed paths; remove world-writable permissions or set sticky bit where appropriate.",
                 tags=["filesystem", "permissions", "world-writable"],
+                remediation={
+                    "supported": True,
+                    "kind": "command",
+                    "requires_root": True,
+                    "dry_run": f"find {root!s} -xdev -perm -0002 ! -type l -ls | head -n 50",
+                    "apply": apply,
+                    "rollback": None,
+                    "risk": "medium; removes world-writable bit from reported example paths only"
+                },
             )
 
     status = "ok"

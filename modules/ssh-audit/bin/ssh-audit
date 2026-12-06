@@ -74,7 +74,35 @@ def normalize_bool_like(value):
     return value.strip().lower()
 
 
-def add_finding(findings, *, fid, severity, title, description, path, observed, expected, actual, recommendation, tags):
+def ssh_remediation(path, key, expected):
+    # Conservative: backup, replace-or-append directive, validate config. No reload.
+    py = (
+        "import sys,re, pathlib; "
+        f"p=pathlib.Path({path!r}); "
+        "s=p.read_text(); "
+        f"key={key!r}; val={str(expected)!r}; "
+        "pat=re.compile(r'(?im)^\\s*'+re.escape(key)+r'\\s+.*$'); "
+        "line=f'{key} {val}'; "
+        "s2, n = pat.subn(line, s); "
+        "s2 = s2 if n else (s.rstrip() + '\\n' + line + '\\n'); "
+        "p.write_text(s2); "
+        "print('updated', key)"
+    )
+    backup = f"cp -a {path!r} {path!r}.bak.grass"
+    apply = f"{backup} && python3 -c {py!r} && (sshd -t -f {path!r} || true)"
+    dry = f"echo 'Would set {key} {expected} in {path} (with backup + sshd -t)'"
+    return {
+        "supported": True,
+        "kind": "command",
+        "requires_root": True,
+        "dry_run": dry,
+        "apply": apply,
+        "rollback": f"cp -a {path!r}.bak.grass {path!r}",
+        "risk": "high; modifies sshd_config (backup created). Validate and reload sshd manually."
+    }
+
+
+def add_finding(findings, *, fid, severity, title, description, path, observed, expected, actual, recommendation, tags, remediation=None):
     findings.append({
         "id": fid,
         "severity": severity,
@@ -84,7 +112,7 @@ def add_finding(findings, *, fid, severity, title, description, path, observed, 
         "expected": expected,
         "actual": actual,
         "recommendation": recommendation,
-        "remediation": {"supported": False, "kind": "none"},
+        "remediation": remediation or {"supported": False, "kind": "none"},
         "references": [],
         "tags": tags,
     })
@@ -219,6 +247,7 @@ def main():
                     actual="not set",
                     recommendation=f"Set MaxAuthTries to {expected_int} or lower according to policy.",
                     tags=["ssh", "auth"],
+                    remediation=ssh_remediation(path, "MaxAuthTries", expected_int),
                 )
             elif actual_int > expected_int:
                 add_finding(
@@ -233,6 +262,7 @@ def main():
                     actual=f"MaxAuthTries {actual_raw}",
                     recommendation=f"Reduce MaxAuthTries to {expected_int} or lower.",
                     tags=["ssh", "auth"],
+                    remediation=ssh_remediation(path, "MaxAuthTries", expected_int),
                 )
             continue
 
@@ -260,6 +290,7 @@ def main():
                         actual="not set",
                         recommendation=f"Set PermitRootLogin {expected} explicitly.",
                         tags=["ssh", "auth"],
+                        remediation=ssh_remediation(path, "PermitRootLogin", expected),
                     )
                 continue
             if actual not in allowed:
@@ -275,6 +306,7 @@ def main():
                     actual=f"PermitRootLogin {actual_raw}",
                     recommendation=f"Set PermitRootLogin to {expected}.",
                     tags=["ssh", "auth"],
+                    remediation=ssh_remediation(path, "PermitRootLogin", expected),
                 )
             continue
 
@@ -293,6 +325,7 @@ def main():
                     actual="not set",
                     recommendation=f"Set {key} {expected} explicitly.",
                     tags=["ssh", "auth"],
+                    remediation=ssh_remediation(path, key, expected),
                 )
             continue
 
@@ -309,6 +342,7 @@ def main():
                 actual=f"{key} {actual_raw}",
                 recommendation=f"Set {key} to {expected}.",
                 tags=["ssh", "auth"],
+                remediation=ssh_remediation(path, key, expected),
             )
 
     status = "ok" if not findings else "warning"
