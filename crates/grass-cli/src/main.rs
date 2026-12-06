@@ -63,6 +63,9 @@ enum Commands {
         /// Apply changes (default is dry-run)
         #[arg(long, default_value_t = false)]
         apply: bool,
+        /// Required confirmation for --apply
+        #[arg(long, default_value_t = false)]
+        yes: bool,
         /// Comma-separated filter (finding id, module:finding, or module id)
         #[arg(long)]
         only: Option<String>,
@@ -198,7 +201,10 @@ fn run() -> Result<ExitCode> {
             println!("{rendered}");
             Ok(ExitCode::SUCCESS)
         },
-        Commands::Fix { report, apply, only, allow_unsafe, verify, profile, modules_dir, format } => {
+        Commands::Fix { report, apply, yes, only, allow_unsafe, verify, profile, modules_dir, format } => {
+            if apply && !yes {
+                anyhow::bail!("--apply requires --yes (safety confirmation)");
+            }
             let scan: ScanReport = serde_json::from_str(&std::fs::read_to_string(&report)?)?;
             let only_vec = only
                 .unwrap_or_default()

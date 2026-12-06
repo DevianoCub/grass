@@ -239,6 +239,17 @@ def main():
 
     if pkgs:
         sev = "high" if role == "server" else "medium"
+        dry = None
+        apply = None
+        if pm == "pacman":
+            dry = "checkupdates || pacman -Qu"
+            apply = "pacman -Syu --noconfirm"
+        elif pm == "apt":
+            dry = "apt list --upgradable"
+            apply = "apt-get update && apt-get upgrade -y"
+        elif pm == "xbps":
+            dry = "xbps-install -Sun"
+            apply = "xbps-install -Su"
         add_finding(findings,
                     id="UPD-001",
                     severity=sev,
@@ -247,7 +258,8 @@ def main():
                     evidence={"package_manager": pm, "count": len(pkgs), "sample": pkgs[:max_listed], "command": cmd_used},
                     expected="no pending updates (or managed update window)",
                     actual=f"{len(pkgs)} updates pending",
-                    recommendation="Review and apply updates using the system package manager; prioritize security updates.")
+                    recommendation="Review and apply updates using the system package manager; prioritize security updates.",
+                    remediation={"supported": True, "kind": "command", "requires_root": True, "dry_run": dry, "apply": apply, "rollback": None, "risk": "high; system update may restart services or require reboot"})
 
     status = "ok"
     if any(not e.get("recoverable", False) for e in errors):

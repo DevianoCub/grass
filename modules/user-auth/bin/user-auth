@@ -128,7 +128,8 @@ def main():
                                 evidence={"path": login_defs_path, "observed": f"PASS_MAX_DAYS {max_days}"},
                                 expected="PASS_MAX_DAYS between 1 and 365",
                                 actual=f"PASS_MAX_DAYS {max_days}",
-                                recommendation="Set PASS_MAX_DAYS to a reasonable value (e.g., 90-365) per policy.")
+                                recommendation="Set PASS_MAX_DAYS to a reasonable value (e.g., 90-365) per policy.",
+                                remediation={"supported": True, "kind": "manual", "requires_root": True, "dry_run": f"grep '^PASS_MAX_DAYS' {login_defs_path}", "apply": None, "rollback": None, "risk": "medium; password policy change affects users"})
             except ValueError:
                 pass
         if min_days is not None:
@@ -138,7 +139,8 @@ def main():
                                 evidence={"path": login_defs_path, "observed": f"PASS_MIN_DAYS {min_days}"},
                                 expected="PASS_MIN_DAYS >= 1",
                                 actual=f"PASS_MIN_DAYS {min_days}",
-                                recommendation="Set PASS_MIN_DAYS >= 1 to discourage rapid password cycling.")
+                                recommendation="Set PASS_MIN_DAYS >= 1 to discourage rapid password cycling.",
+                                remediation={"supported": True, "kind": "manual", "requires_root": True, "dry_run": f"grep '^PASS_MIN_DAYS' {login_defs_path}", "apply": None, "rollback": None, "risk": "low; password policy change affects users"})
             except ValueError:
                 pass
     except FileNotFoundError:

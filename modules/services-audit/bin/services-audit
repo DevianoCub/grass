@@ -228,6 +228,15 @@ def main():
             expected="only explicitly allowed services listen on public interfaces",
             actual=f"{g['proto']} port={g['port']} process={g['process']} addrs={','.join(g['addresses'])}",
             recommendation="Bind the service to localhost or restrict access via firewall; add to allowlist only if intentionally exposed.",
+            remediation={
+                "supported": True,
+                "kind": "manual",
+                "requires_root": True,
+                "dry_run": f"ss -ltnup sport = :{g['port']} || ss -lunp sport = :{g['port']}",
+                "apply": None,
+                "rollback": None,
+                "risk": "high; do not auto-close services. Inspect process and bind/firewall intentionally."
+            },
         )
 
     status = "ok"

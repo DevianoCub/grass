@@ -105,22 +105,30 @@ def main():
                     evidence={"observed": "no firewall backend detected"},
                     expected="a firewall backend installed and active",
                     actual="none detected",
-                    recommendation="Install and enable a firewall (ufw/nftables/firewalld) according to system policy.")
+                    recommendation="Install and enable a firewall (ufw/nftables/firewalld) according to system policy.",
+                    remediation={"supported": True, "kind": "manual", "requires_root": True, "dry_run": "echo 'Install/enable ufw, nftables, or firewalld per policy'", "apply": None, "rollback": None, "risk": "high; firewall changes can lock out remote access"})
     elif not active_backend and status_unknown:
         add_finding(findings, id="FW-003", severity="medium", title="Firewall status could not be determined",
                     description="A firewall backend was detected, but status check failed (likely insufficient privileges).",
                     evidence={"observed": f"detected={detected}, active=unknown"},
                     expected="verifiable firewall status",
                     actual="status unknown",
-                    recommendation="Re-run with sufficient privileges to verify firewall status.")
+                    recommendation="Re-run with sufficient privileges to verify firewall status.",
+                    remediation={"supported": True, "kind": "command", "requires_root": True, "dry_run": "echo 'Re-run as root: ufw status / nft list ruleset / firewall-cmd --state'", "apply": None, "rollback": None, "risk": "low; read-only verification"})
     elif not active_backend:
         sev = "high" if required else "medium"
+        enable_cmd = None
+        if "ufw" in detected:
+            enable_cmd = "ufw --force enable"
+        elif "firewalld" in detected:
+            enable_cmd = "systemctl enable --now firewalld"
         add_finding(findings, id="FW-002", severity=sev, title="Firewall backend detected but not active",
                     description="A firewall tool is installed but does not appear active.",
                     evidence={"observed": f"detected={detected}, active=None"},
                     expected="active firewall",
                     actual=f"detected={detected}",
-                    recommendation="Enable and configure the firewall with an appropriate default-deny policy.")
+                    recommendation="Enable and configure the firewall with an appropriate default-deny policy.",
+                    remediation={"supported": True, "kind": "command", "requires_root": True, "dry_run": f"echo 'Enable firewall backend ({detected}); review rules before enabling'", "apply": enable_cmd, "rollback": "ufw disable" if "ufw" in detected else None, "risk": "high; enabling firewall may block SSH/services. Review rules first."})
 
     status = "ok"
     if any(not e.get("recoverable", False) for e in errors):
