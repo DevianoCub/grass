@@ -81,6 +81,9 @@ enum Commands {
         /// Modules directory (used when --verify)
         #[arg(long, default_value = "modules")]
         modules_dir: PathBuf,
+        /// Optional audit log file path (JSON lines)
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
         /// Output format
         #[arg(long, default_value = "text")]
         format: OutputFormat,
@@ -201,7 +204,7 @@ fn run() -> Result<ExitCode> {
             println!("{rendered}");
             Ok(ExitCode::SUCCESS)
         },
-        Commands::Fix { report, apply, yes, only, allow_unsafe, verify, profile, modules_dir, format } => {
+        Commands::Fix { report, apply, yes, only, allow_unsafe, verify, profile, modules_dir, audit_log, format } => {
             if apply && !yes {
                 anyhow::bail!("--apply requires --yes (safety confirmation)");
             }
@@ -213,6 +216,22 @@ fn run() -> Result<ExitCode> {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
             let result = run_fix(&scan, &only_vec, apply, allow_unsafe);
+            grass_core::append_audit_event(audit_log.as_deref(), serde_json::json!({
+                "kind": "fix",
+                "scan_id": scan.scan_id,
+                "mode": result.mode,
+                "apply": apply,
+                "verify": verify,
+                "selected_only": only_vec,
+                "summary": result.summary,
+                "actions": result.results.iter().map(|r| serde_json::json!({
+                    "module_id": r.module_id,
+                    "finding_id": r.finding_id,
+                    "status": r.status,
+                    "exit_code": r.exit_code,
+                    "requires_root": r.requires_root,
+                })).collect::<Vec<_>>()
+            }));
             let mut rendered = match format {
                 OutputFormat::Text => result.to_text(),
                 OutputFormat::Json => serde_json::to_string_pretty(&result)?,

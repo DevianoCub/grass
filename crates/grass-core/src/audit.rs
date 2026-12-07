@@ -205,14 +205,25 @@ pub fn run_scan_with_progress<F: FnMut(ScanEvent)>(
     Ok(report)
 }
 
-fn write_audit_log(path: Option<&Path>, profile: &str, report: &ModuleReport) {
+pub fn append_audit_event(path: Option<&Path>, event: serde_json::Value) {
     let Some(path) = path else { return };
-    let ts_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let event = json!({
-        "ts_ms": ts_ms,
+    let mut event = event;
+    if let Some(obj) = event.as_object_mut() {
+        obj.entry("ts_ms".to_string()).or_insert_with(|| {
+            json!(SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0))
+        });
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", event);
+    }
+}
+
+fn write_audit_log(path: Option<&Path>, profile: &str, report: &ModuleReport) {
+    append_audit_event(path, json!({
+        "kind": "module_result",
         "profile": profile,
         "module_id": report.module_id,
         "module_version": report.module_version,
@@ -220,8 +231,5 @@ fn write_audit_log(path: Option<&Path>, profile: &str, report: &ModuleReport) {
         "duration_ms": report.duration_ms,
         "findings": report.findings.len(),
         "errors": report.errors.len(),
-    });
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{}", event);
-    }
+    }));
 }

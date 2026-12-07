@@ -346,7 +346,23 @@ async function runFix(apply) {
   const only = onlyRaw.split(',').map(s => s.trim()).filter(Boolean);
   const verify = !!document.querySelector('#fix-verify')?.checked;
   if (apply) {
-    const ok = window.confirm('Apply selected remediations? This may change the system. Dry-run is recommended first.');
+    // preview plan for confirmation
+    let preview = 'Apply selected remediations? This may change the system.';
+    try {
+      const id = currentScanId();
+      const q = id ? ('?id=' + encodeURIComponent(id)) : '';
+      const planData = await api('/api/plan' + q);
+      const items = (planData.plan?.items || []).filter(it => it.supported && it.apply);
+      const filtered = only.length ? items.filter(it => {
+        const k1 = (it.finding_id||'').toLowerCase();
+        const k2 = ((it.module_id||'')+':' + (it.finding_id||'')).toLowerCase();
+        const k3 = (it.module_id||'').toLowerCase();
+        return only.some(o => { o=o.toLowerCase(); return o===k1||o===k2||o===k3; });
+      }) : items;
+      const cmds = filtered.slice(0,5).map(it => '- ' + it.module_id + ':' + it.finding_id + ' => ' + it.apply);
+      preview = 'Apply ' + filtered.length + ' supported action(s)?\n\n' + (cmds.join('\n') || '(no supported apply commands for selection)') + (filtered.length>5 ? '\n...':'') + '\n\nDry-run is recommended first.';
+    } catch (_) {}
+    const ok = window.confirm(preview);
     if (!ok) return;
   }
   if (out) out.textContent = apply ? 'Applying fixes...' : 'Running dry-run...';

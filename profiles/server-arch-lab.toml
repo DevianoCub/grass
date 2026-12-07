@@ -1,0 +1,36 @@
+profile = "server-arch-lab"
+target_role = "server"
+target_os = "linux"
+target_distro = "arch"
+
+[modules.ssh-audit]
+enabled = true
+config = { expected_port = 2202, permit_root_login = "no", password_authentication = "no" }
+
+[modules.fs-permissions]
+enabled = true
+config = { paths = ["/etc", "/etc/passwd", "/etc/shadow", "/etc/ssh"] }
+
+[modules.user-auth]
+enabled = true
+config = { require_password_hash = true, allow_uid0_users = ["root"] }
+
+[modules.firewall-audit]
+enabled = true
+config = { required = true }
+
+[modules.ssh-private-keys-audit]
+enabled = true
+config = { scan_roots = ["/home", "/root"], allowed_private_key_paths = ["/etc/ssh/*_key", "/home/*/.ssh/*", "/root/.ssh/*"] }
+
+[modules.services-audit]
+enabled = true
+config = { allowed_public_tcp_ports = [2202, 80, 443], allowed_public_udp_ports = [] }
+
+[modules.sysctl-hardening]
+enabled = true
+config = {}
+
+[modules.updates-audit]
+enabled = true
+config = { max_listed = 15, refresh = false }
