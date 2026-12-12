@@ -79,13 +79,55 @@
             <h2>Remediation (Plan / Fix)</h2>
             <div class="controls">
               <button id="btn-plan" class="btn">Plan</button>
-              <button id="btn-dryrun" class="btn">Dry-run</button>
-              <button id="btn-apply" class="btn">Apply selected</button>
+              <button id="btn-dryrun" class="btn">Dry-run selected</button>
+              <button id="btn-apply" class="btn btn-danger">Apply selected</button>
               <label class="field" style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" id="fix-verify"> <span>Verify after</span></label>
+              <label class="field" style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" id="fix-select-all"> <span>Select all</span></label>
             </div>
           </div>
           <div class="muted" style="margin-bottom:8px;">Safe by default: dry-run does not apply. Apply requires confirmation and runs only supported command remediations.</div>
+          <div class="field" style="margin-bottom:8px;">
+            <span>Scan:</span>
+            <select id="fix-scan-select" class="input" style="min-width:auto;"></select>
+          </div>
+          <div id="fix-preview-empty" class="muted" style="margin-bottom:8px;">Load plan to see actionable remediations.</div>
+          <div id="fix-preview-wrap" class="table-wrap" style="margin-bottom:8px; max-height: 320px; overflow: auto; display: none;">
+            <table class="table" id="fix-preview-table">
+              <thead>
+                <tr>
+                  <th style="width:30px;"><input type="checkbox" id="fix-select-all-th"></th>
+                  <th style="width:70px;">Severity</th>
+                  <th style="width:140px;">Module</th>
+                  <th style="width:100px;">ID</th>
+                  <th>Title</th>
+                  <th style="width:220px;">Command (apply)</th>
+                  <th style="width:50px;">Root</th>
+                  <th style="width:150px;">Risk</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
           <textarea id="fix-only" class="input" rows="2" placeholder="Optional filter: module or module:FINDING (comma-separated)"></textarea>
+          <div id="fix-results-wrap" style="margin-top:12px; display: none;">
+            <div class="table-wrap" style="max-height: 260px; overflow: auto;">
+              <table class="table" id="fix-results-table">
+                <thead>
+                  <tr>
+                    <th style="width:90px;">Status</th>
+                    <th style="width:140px;">Module</th>
+                    <th style="width:100px;">ID</th>
+                    <th>Title</th>
+                    <th style="width:220px;">Command</th>
+                    <th style="width:70px;">Exit</th>
+                    <th style="width:120px;">Backups</th>
+                    <th style="width:100px;">Rollback</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
           <pre id="fix-output" class="pre muted">No remediation actions yet.</pre>
         </div>
       </section>

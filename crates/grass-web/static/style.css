@@ -39,6 +39,14 @@ select.input, .input, select { background: var(--bg-panel); border: 1px solid va
 .btn:hover { border-color: #3a455c; }
 .btn-primary { background: #1c3d78; border-color: #2f5ea8; }
 .btn-primary:hover { background: #234a8f; }
+.btn-danger { background: #7a1f1f; border-color: #942b2b; }
+.btn-danger:hover { background: #8f2424; border-color: #b53434; }
+.btn-danger:disabled { opacity: 0.6; cursor: default; }
+.status-applied { color: var(--ok); }
+.status-failed { color: var(--err); }
+.status-skipped { color: var(--skip); }
+.status-dry-run-ok { color: var(--info); }
+.pill-fixable { color: var(--warn); border-color: var(--warn); background: rgba(210,153,34,0.12); }
 .btn:disabled { opacity: 0.6; cursor: default; }
 .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }

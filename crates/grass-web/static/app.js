@@ -272,6 +272,16 @@ async function loadHistory() {
     if (!newSel.value && state.scans[0]) newSel.value = state.scans[0].id;
     if (!oldSel.value && state.scans[1]) oldSel.value = state.scans[1].id;
   }
+
+  const fixSel = $('#fix-scan-select');
+  if (fixSel) {
+    const cur = fixSel.value;
+    fixSel.innerHTML = '<option value="latest">latest</option>' + state.scans.map(s => {
+      const label = `${s.id} — ${s.profile || '?'} (${s.summary?.findings_total ?? 0} findings)`;
+      return `<option value="${esc(s.id)}">${esc(label)}</option>`;
+    }).join('');
+    if ([...fixSel.options].some(o => o.value === cur)) fixSel.value = cur;
+  }
 }
 
 async function runScan() {
@@ -316,79 +326,137 @@ function currentScanId() {
   return (!id || id === 'latest') ? null : id;
 }
 
-async function loadPlan() {
-  const out = document.querySelector('#fix-output');
+function fixItemKey(it) {
+  return (it.module_id || '') + ':' + (it.finding_id || '');
+}
+
+function updateFixSelectAll() {
+  const th = $('#fix-select-all-th');
+  const cbs = $$('.fix-item-checkbox');
+  if (!th || !cbs.length) return;
+  const allChecked = cbs.every(cb => cb.checked);
+  th.checked = allChecked;
+  th.indeterminate = cbs.length > 0 && !allChecked && cbs.some(cb => cb.checked);
+}
+
+function getSelectedFixItems() {
+  return $$('.fix-item-checkbox:checked').map(cb => cb.value);
+}
+
+async function loadPlanPreview() {
+  const wrap = $('#fix-preview-wrap');
+  const empty = $('#fix-preview-empty');
+  const tbody = $('#fix-preview-table tbody');
+  const out = $('#fix-output');
   if (out) out.textContent = 'Loading plan...';
   try {
     const id = currentScanId();
     const q = id ? ('?id=' + encodeURIComponent(id)) : '';
     const data = await api('/api/plan' + q);
     const p = data.plan;
-    if (!p) { out.textContent = data.error || 'No plan'; return; }
+    if (!p) {
+      wrap.style.display = 'none';
+      empty.style.display = 'block';
+      empty.textContent = data.error || 'No plan';
+      if (out) out.textContent = data.error || 'No plan';
+      return;
+    }
+    empty.style.display = 'none';
+    wrap.style.display = 'block';
+    const items = (p.items || []).filter(it => it.supported && it.apply);
+    tbody.innerHTML = items.map((it, i) => {
+      const key = fixItemKey(it);
+      const sevClass = 'sev-' + String(it.severity || 'info').toLowerCase();
+      const applyCmd = it.apply || '';
+      const risk = it.risk || '';
+      return `
+      <tr>
+        <td><input type="checkbox" class="fix-item-checkbox" value="${esc(key)}"></td>
+        <td><span class="badge ${sevClass}">${esc(it.severity)}</span></td>
+        <td class="mono">${esc(it.module_id)}</td>
+        <td class="mono">${esc(it.finding_id)}</td>
+        <td>${esc(it.title)}</td>
+        <td class="mono" title="${esc(applyCmd)}">${esc(applyCmd.length > 60 ? applyCmd.slice(0, 60) + '...' : applyCmd)}</td>
+        <td>${esc(it.requires_root ? 'yes' : 'no')}</td>
+        <td class="mono" title="${esc(risk)}">${esc(risk.length > 40 ? risk.slice(0, 40) + '...' : risk)}</td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="8" class="muted">No actionable remediations for this scan.</td></tr>`;
+
+    tbody.querySelectorAll('.fix-item-checkbox').forEach(cb => {
+      cb.addEventListener('change', updateFixSelectAll);
+    });
+    updateFixSelectAll();
+
     const lines = [];
     lines.push('Fix plan for scan ' + p.scan_id + ' (' + p.profile + ')');
-    lines.push('Findings: ' + p.total_findings + ' | Actionable: ' + p.actionable);
-    (p.items || []).forEach((it, i) => {
-      lines.push('');
-      lines.push((i+1) + '. [' + it.severity + '] ' + it.module_id + ' ' + it.finding_id + ' - ' + it.title);
-      lines.push('   supported=' + it.supported + ' kind=' + it.kind + ' requires_root=' + it.requires_root);
-      if (it.dry_run) lines.push('   dry_run: ' + it.dry_run);
-      if (it.apply) lines.push('   apply: ' + it.apply);
-      if (it.risk) lines.push('   risk: ' + it.risk);
-    });
-    out.textContent = lines.join('\n');
-  } catch (e) { out.textContent = 'Plan failed: ' + e.message; }
+    lines.push('Findings: ' + p.total_findings + ' | Actionable: ' + p.actionable + ' | Applyable: ' + items.length);
+    if (out) out.textContent = lines.join('\n');
+  } catch (e) {
+    wrap.style.display = 'none';
+    empty.style.display = 'block';
+    empty.textContent = 'Plan failed: ' + e.message;
+    const out = $('#fix-output');
+    if (out) out.textContent = 'Plan failed: ' + e.message;
+  }
 }
 
 async function runFix(apply) {
-  const out = document.querySelector('#fix-output');
-  const onlyRaw = document.querySelector('#fix-only')?.value || '';
-  const only = onlyRaw.split(',').map(s => s.trim()).filter(Boolean);
-  const verify = !!document.querySelector('#fix-verify')?.checked;
+  const out = $('#fix-output');
+  const resultsWrap = $('#fix-results-wrap');
+  const resultsTbody = $('#fix-results-table tbody');
+  const only = getSelectedFixItems();
+  const verify = !!$('#fix-verify')?.checked;
   if (apply) {
-    // preview plan for confirmation
-    let preview = 'Apply selected remediations? This may change the system.';
+    const count = only.length;
+    let preview = 'Apply ' + count + ' selected remediation(s)? This may change the system.';
     try {
       const id = currentScanId();
       const q = id ? ('?id=' + encodeURIComponent(id)) : '';
       const planData = await api('/api/plan' + q);
       const items = (planData.plan?.items || []).filter(it => it.supported && it.apply);
-      const filtered = only.length ? items.filter(it => {
-        const k1 = (it.finding_id||'').toLowerCase();
-        const k2 = ((it.module_id||'')+':' + (it.finding_id||'')).toLowerCase();
-        const k3 = (it.module_id||'').toLowerCase();
-        return only.some(o => { o=o.toLowerCase(); return o===k1||o===k2||o===k3; });
-      }) : items;
-      const cmds = filtered.slice(0,5).map(it => '- ' + it.module_id + ':' + it.finding_id + ' => ' + it.apply);
-      preview = 'Apply ' + filtered.length + ' supported action(s)?\n\n' + (cmds.join('\n') || '(no supported apply commands for selection)') + (filtered.length>5 ? '\n...':'') + '\n\nDry-run is recommended first.';
+      const filtered = only.length ? items.filter(it => only.includes(fixItemKey(it))) : items;
+      const cmds = filtered.slice(0, 5).map(it => '- ' + it.module_id + ':' + it.finding_id + ' => ' + it.apply);
+      preview = 'Apply ' + filtered.length + ' supported action(s)?\n\n' + (cmds.join('\n') || '(no supported apply commands for selection)') + (filtered.length > 5 ? '\n...' : '') + '\n\nDry-run is recommended first.';
     } catch (_) {}
     const ok = window.confirm(preview);
     if (!ok) return;
   }
   if (out) out.textContent = apply ? 'Applying fixes...' : 'Running dry-run...';
+  if (resultsWrap) resultsWrap.style.display = 'none';
   try {
     const body = { id: currentScanId(), only, apply, yes: apply, verify };
     const data = await api('/api/fix', { method: 'POST', body: JSON.stringify(body) });
     if (data.error) { out.textContent = data.error; return; }
     const r = data.fix;
+    resultsWrap.style.display = 'block';
+    resultsTbody.innerHTML = (r.results || []).map(x => {
+      const statusClass = 'status-' + String(x.status || '').toLowerCase().replace(' ', '-');
+      const backups = x.backup_files ? x.backup_files.join(', ') : '-';
+      return `
+      <tr>
+        <td class="${statusClass}">${esc(x.status)}</td>
+        <td class="mono">${esc(x.module_id)}</td>
+        <td class="mono">${esc(x.finding_id)}</td>
+        <td>${esc(x.title)}</td>
+        <td class="mono" title="${esc(x.command || '')}">${esc((x.command || '').length > 50 ? (x.command || '').slice(0, 50) + '...' : (x.command || ''))}</td>
+        <td>${esc(x.exit_code ?? '-')}</td>
+        <td class="mono">${esc(backups.length > 30 ? backups.slice(0, 30) + '...' : backups)}</td>
+        <td>${x.rollback_executed ? 'yes (exit ' + esc(x.rollback_exit_code ?? '-') + ')' : 'no'}</td>
+      </tr>`;
+    }).join('');
     const lines = [];
     lines.push('Fix report (' + r.mode + ', scan=' + r.scan_id + ')');
     lines.push('Summary: total=' + r.summary.total + ' attempted=' + r.summary.attempted + ' succeeded=' + r.summary.succeeded + ' failed=' + r.summary.failed + ' skipped=' + r.summary.skipped);
     (r.results || []).forEach(x => {
-      lines.push('');
-      lines.push('[' + x.status + '] ' + x.module_id + ' ' + x.finding_id + ' - ' + x.title);
-      if (x.command) lines.push('  cmd: ' + x.command);
-      if (x.message) lines.push('  note: ' + x.message);
-      if (x.exit_code !== null && x.exit_code !== undefined) lines.push('  exit: ' + x.exit_code);
-      if (x.output) lines.push('  output: ' + x.output);
+      if (x.message) lines.push('  [' + x.status + '] ' + x.module_id + ' ' + x.finding_id + ': ' + x.message);
     });
     if (data.verify_diff) {
       const d = data.verify_diff;
       lines.push('', '=== Post-fix verification ===');
       lines.push('Diff: ' + d.old_scan_id + ' -> ' + d.new_scan_id);
       lines.push('Summary: new=' + d.summary.new + ' resolved=' + d.summary.resolved + ' changed=' + d.summary.changed + ' unchanged=' + d.summary.unchanged);
-      (d.resolved_findings||[]).forEach(f => lines.push('  - ['+f.severity+'] '+f.module_id+' '+f.id+': '+f.title));
-      (d.new_findings||[]).forEach(f => lines.push('  + ['+f.severity+'] '+f.module_id+' '+f.id+': '+f.title));
+      (d.resolved_findings || []).forEach(f => lines.push('  - [' + f.severity + '] ' + f.module_id + ' ' + f.id + ': ' + f.title));
+      (d.new_findings || []).forEach(f => lines.push('  + [' + f.severity + '] ' + f.module_id + ' ' + f.id + ': ' + f.title));
     }
     out.textContent = lines.join('\n');
     if (data.verified_report) { await loadHistory(); await loadLatest(); }
@@ -439,9 +507,17 @@ async function init() {
   $('#history-select').addEventListener('change', () => loadSelectedScan().catch(e => toast(e.message)));
   const diffBtn = $('#run-diff');
   if (diffBtn) diffBtn.addEventListener('click', runDiff);
-  const planBtn = $('#btn-plan'); if (planBtn) planBtn.addEventListener('click', () => loadPlan().catch(e=>toast(e.message)));
+  const planBtn = $('#btn-plan'); if (planBtn) planBtn.addEventListener('click', () => loadPlanPreview().catch(e=>toast(e.message)));
   const dryBtn = $('#btn-dryrun'); if (dryBtn) dryBtn.addEventListener('click', () => runFix(false).catch(e=>toast(e.message)));
   const applyBtn = $('#btn-apply'); if (applyBtn) applyBtn.addEventListener('click', () => runFix(true).catch(e=>toast(e.message)));
+  const selectAllTh = $('#fix-select-all-th'); if (selectAllTh) selectAllTh.addEventListener('change', () => {
+    $$('.fix-item-checkbox').forEach(cb => { cb.checked = selectAllTh.checked; });
+    updateFixSelectAll();
+  });
+  const selectAllCb = $('#fix-select-all'); if (selectAllCb) selectAllCb.addEventListener('change', () => {
+    $$('.fix-item-checkbox').forEach(cb => { cb.checked = selectAllCb.checked; });
+    updateFixSelectAll();
+  });
   const useFindingBtn = $('#btn-use-finding');
   if (useFindingBtn) useFindingBtn.addEventListener('click', () => {
     const sel = state.selectedFinding;
