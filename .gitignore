@@ -11,3 +11,7 @@
 !.env.example
 
 /reports/
+
+# Python
+__pycache__/
+*.pyc

@@ -10,7 +10,6 @@ use grass_core::{discover_modules, run_scan_with_progress, ScanEvent, ScanOption
 use grass_core::diff::diff_reports;
 use grass_core::plan::build_plan;
 use grass_core::fix::run_fix;
-use grass_core::append_audit_event;
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
@@ -549,24 +548,7 @@ async fn post_fix(
     if req.apply && !req.yes {
         return Ok(Json(serde_json::json!({"error":"--apply requires yes confirmation","fix":null})));
     }
-    let result = run_fix(&report, &req.only, req.apply, req.allow_unsafe);
-    append_audit_event(Some(&state.args.reports_dir.join("audit.log.jsonl")), serde_json::json!({
-        "kind": "fix",
-        "source": "web",
-        "scan_id": report.scan_id,
-        "mode": result.mode,
-        "apply": req.apply,
-        "verify": req.verify,
-        "selected_only": req.only,
-        "summary": result.summary,
-        "actions": result.results.iter().map(|r| serde_json::json!({
-            "module_id": r.module_id,
-            "finding_id": r.finding_id,
-            "status": r.status,
-            "exit_code": r.exit_code,
-            "requires_root": r.requires_root,
-        })).collect::<Vec<_>>()
-    }));
+    let result = run_fix(&report, &req.only, req.apply, req.allow_unsafe, Some(&state.args.reports_dir.join("audit.log.jsonl")));
 
     let mut verify_diff = None;
     let mut verified_report = None;

@@ -1,6 +1,9 @@
 use crate::plan::{build_plan, FixItem, FixPlan};
 use crate::report::ScanReport;
+use crate::append_audit_event;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,12 +31,18 @@ pub struct FixActionResult {
     pub module_id: String,
     pub finding_id: String,
     pub title: String,
-    pub status: String, // planned|dry-run-ok|applied|failed|skipped
+    pub status: String, // planned|dry-run-ok|applied|failed|skipped|rolled-back
     pub requires_root: bool,
     pub command: Option<String>,
     pub exit_code: Option<i32>,
-    pub output: Option<String>,
+    pub output: Option<String>,   // merged stdout+stderr (truncated)
+    pub stderr: Option<String>,   // stderr only (truncated)
     pub message: Option<String>,
+    /// Files backed up before apply (paths to .grass-bak-* copies).
+    pub backup_files: Option<Vec<String>>,
+    /// Whether rollback was executed after a failed apply.
+    pub rollback_executed: bool,
+    pub rollback_exit_code: Option<i32>,
 }
 
 fn now_ms() -> u128 {
@@ -45,23 +54,44 @@ fn is_root() -> bool {
         || std::fs::read_to_string("/proc/self/status").ok().map(|s| s.lines().any(|l| l.starts_with("Uid:\t0\t"))).unwrap_or(false)
 }
 
-fn run_shell(cmd: &str) -> (i32, String) {
+fn run_shell(cmd: &str) -> (i32, String, String) {
     let out = Command::new("sh").arg("-lc").arg(cmd).output();
     match out {
         Ok(o) => {
-            let mut text = String::new();
-            text.push_str(&String::from_utf8_lossy(&o.stdout));
-            if !o.stderr.is_empty() {
-                if !text.is_empty() { text.push_str("\n"); }
-                text.push_str(&String::from_utf8_lossy(&o.stderr));
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+            let mut merged = String::new();
+            merged.push_str(&stdout);
+            if !stderr.is_empty() {
+                if !merged.is_empty() { merged.push_str("\n"); }
+                merged.push_str(&stderr);
             }
             let code = o.status.code().unwrap_or(-1);
             let max = 4000;
-            if text.len() > max { text.truncate(max); text.push_str("...<truncated>"); }
-            (code, text.trim().to_string())
+            let truncated = |s: &str| -> String {
+                if s.len() > max { format!("{}...<truncated>", &s[..max]) } else { s.to_string() }
+            };
+            (code, truncated(&merged.trim()), truncated(&stderr.trim()))
         }
-        Err(e) => (-1, e.to_string())
+        Err(e) => (-1, e.to_string(), String::new())
     }
+}
+
+/// Back up each file that exists to `<path>.grass-bak-<ts_ms>`. Returns the list of backup paths created.
+fn backup_files(paths: &[String]) -> Vec<String> {
+    let mut created = Vec::new();
+    let ts = now_ms();
+    for p in paths {
+        let path = Path::new(p);
+        if path.exists() && path.is_file() {
+            let backup = format!("{}.grass-bak-{}", p, ts);
+            match fs::copy(path, &backup) {
+                Ok(_) => { created.push(backup); }
+                Err(e) => { eprintln!("backup failed for {p}: {e}"); }
+            }
+        }
+    }
+    created
 }
 
 fn selected(item: &FixItem, only: &[String]) -> bool {
@@ -74,7 +104,13 @@ fn selected(item: &FixItem, only: &[String]) -> bool {
     })
 }
 
-pub fn run_fix(report: &ScanReport, only: &[String], apply: bool, allow_unsafe: bool) -> FixReport {
+pub fn run_fix(
+    report: &ScanReport,
+    only: &[String],
+    apply: bool,
+    allow_unsafe: bool,
+    audit_log_path: Option<&Path>,
+) -> FixReport {
     let started_at_ms = now_ms();
     let plan: FixPlan = build_plan(report, false);
     let mut results = Vec::new();
@@ -88,45 +124,187 @@ pub fn run_fix(report: &ScanReport, only: &[String], apply: bool, allow_unsafe: 
         summary.total += 1;
         if !item.supported {
             summary.skipped += 1;
-            results.push(FixActionResult { module_id: item.module_id.clone(), finding_id: item.finding_id.clone(), title: item.title.clone(), status: "skipped".into(), requires_root: item.requires_root, command: None, exit_code: None, output: None, message: Some("remediation not supported".into()) });
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: "skipped".into(),
+                requires_root: item.requires_root,
+                command: None,
+                exit_code: None,
+                output: None,
+                stderr: None,
+                message: Some("remediation not supported".into()),
+                backup_files: None,
+                rollback_executed: false,
+                rollback_exit_code: None,
+            });
             continue;
         }
 
         let cmd = if apply { item.apply.clone() } else { item.dry_run.clone().or(item.apply.clone()) };
         let Some(cmd) = cmd else {
             summary.skipped += 1;
-            results.push(FixActionResult { module_id: item.module_id.clone(), finding_id: item.finding_id.clone(), title: item.title.clone(), status: "skipped".into(), requires_root: item.requires_root, command: None, exit_code: None, output: None, message: Some("no command available".into()) });
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: "skipped".into(),
+                requires_root: item.requires_root,
+                command: None,
+                exit_code: None,
+                output: None,
+                stderr: None,
+                message: Some("no command available".into()),
+                backup_files: None,
+                rollback_executed: false,
+                rollback_exit_code: None,
+            });
             continue;
         };
 
         if apply && item.requires_root && !root && !allow_unsafe {
             summary.failed += 1;
-            results.push(FixActionResult { module_id: item.module_id.clone(), finding_id: item.finding_id.clone(), title: item.title.clone(), status: "failed".into(), requires_root: item.requires_root, command: Some(cmd), exit_code: None, output: None, message: Some("requires root; rerun as root or with --allow-unsafe".into()) });
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: "failed".into(),
+                requires_root: item.requires_root,
+                command: Some(cmd),
+                exit_code: None,
+                output: None,
+                stderr: None,
+                message: Some("requires root; rerun as root or with --allow-unsafe".into()),
+                backup_files: None,
+                rollback_executed: false,
+                rollback_exit_code: None,
+            });
             continue;
         }
 
         // Safety: by default apply only "command" kind; others require --allow-unsafe.
         if apply && item.kind != "command" && !allow_unsafe {
             summary.skipped += 1;
-            results.push(FixActionResult { module_id: item.module_id.clone(), finding_id: item.finding_id.clone(), title: item.title.clone(), status: "skipped".into(), requires_root: item.requires_root, command: Some(cmd), exit_code: None, output: None, message: Some(format!("unsupported apply kind '{}' without --allow-unsafe", item.kind)) });
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: "skipped".into(),
+                requires_root: item.requires_root,
+                command: Some(cmd),
+                exit_code: None,
+                output: None,
+                stderr: None,
+                message: Some(format!("unsupported apply kind '{}' without --allow-unsafe", item.kind)),
+                backup_files: None,
+                rollback_executed: false,
+                rollback_exit_code: None,
+            });
             continue;
         }
 
         summary.attempted += 1;
-        let (code, output) = run_shell(&cmd);
-        let ok = code == 0;
-        if ok { summary.succeeded += 1; } else { summary.failed += 1; }
-        results.push(FixActionResult {
-            module_id: item.module_id.clone(),
-            finding_id: item.finding_id.clone(),
-            title: item.title.clone(),
-            status: if !apply { "dry-run-ok".into() } else if ok { "applied".into() } else { "failed".into() },
-            requires_root: item.requires_root,
-            command: Some(cmd),
-            exit_code: Some(code),
-            output: if output.is_empty() { None } else { Some(output) },
-            message: None,
-        });
+
+        // --- apply path with backup + rollback ---
+        if apply {
+            // Back up declared files before applying.
+            let backups: Option<Vec<String>> = if let Some(files) = &item.backup_files {
+                if files.is_empty() { None } else { Some(backup_files(files)) }
+            } else {
+                None
+            };
+
+            let (code, output, stderr) = run_shell(&cmd);
+            let ok = code == 0;
+
+            // Guaranteed rollback on failure.
+            let (rollback_executed, rollback_exit_code) = if ok {
+                (false, None)
+            } else if let Some(ref rb) = item.rollback {
+                let (rc, _out, _err) = run_shell(rb);
+                (true, Some(rc))
+            } else {
+                (false, None)
+            };
+
+            if ok { summary.succeeded += 1; } else { summary.failed += 1; }
+
+            let status = if ok { "applied" } else { "failed" };
+
+            append_audit_event(audit_log_path, serde_json::json!({
+                "kind": "fix_action",
+                "source": "core",
+                "scan_id": report.scan_id,
+                "module_id": item.module_id,
+                "finding_id": item.finding_id,
+                "title": item.title,
+                "status": status,
+                "command": cmd,
+                "exit_code": code,
+                "stdout": output,
+                "stderr": stderr,
+                "backup_files": backups,
+                "rollback_executed": rollback_executed,
+                "rollback_exit_code": rollback_exit_code,
+                "requires_root": item.requires_root,
+            }));
+
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: status.into(),
+                requires_root: item.requires_root,
+                command: Some(cmd),
+                exit_code: Some(code),
+                output: if output.is_empty() { None } else { Some(output) },
+                stderr: if stderr.is_empty() { None } else { Some(stderr) },
+                message: None,
+                backup_files: backups,
+                rollback_executed,
+                rollback_exit_code,
+            });
+        } else {
+            // --- dry-run path ---
+            let (code, output, stderr) = run_shell(&cmd);
+            let ok = code == 0;
+            if ok { summary.succeeded += 1; } else { summary.failed += 1; }
+
+            append_audit_event(audit_log_path, serde_json::json!({
+                "kind": "fix_action",
+                "source": "core",
+                "scan_id": report.scan_id,
+                "module_id": item.module_id,
+                "finding_id": item.finding_id,
+                "title": item.title,
+                "status": "dry-run-ok",
+                "command": cmd,
+                "exit_code": code,
+                "stdout": output,
+                "stderr": stderr,
+                "backup_files": null,
+                "rollback_executed": false,
+                "rollback_exit_code": null,
+                "requires_root": item.requires_root,
+            }));
+
+            results.push(FixActionResult {
+                module_id: item.module_id.clone(),
+                finding_id: item.finding_id.clone(),
+                title: item.title.clone(),
+                status: "dry-run-ok".into(),
+                requires_root: item.requires_root,
+                command: Some(cmd),
+                exit_code: Some(code),
+                output: if output.is_empty() { None } else { Some(output) },
+                stderr: if stderr.is_empty() { None } else { Some(stderr) },
+                message: None,
+                backup_files: None,
+                rollback_executed: false,
+                rollback_exit_code: None,
+            });
+        }
     }
 
     FixReport {
@@ -150,6 +328,9 @@ impl FixReport {
             if let Some(m) = &r.message { out.push_str(&format!("  note: {m}\n")); }
             if let Some(code) = r.exit_code { out.push_str(&format!("  exit: {code}\n")); }
             if let Some(o) = &r.output { out.push_str(&format!("  output: {o}\n")); }
+            if let Some(e) = &r.stderr { out.push_str(&format!("  stderr: {e}\n")); }
+            if let Some(b) = &r.backup_files { out.push_str(&format!("  backup_files: {}\n", b.join(", "))); }
+            if r.rollback_executed { out.push_str(&format!("  rollback_executed: true (exit: {:?})\n", r.rollback_exit_code)); }
         }
         if self.results.is_empty() { out.push_str("No actions selected.\n"); }
         out

@@ -98,6 +98,7 @@ def ssh_remediation(path, key, expected):
         "dry_run": dry,
         "apply": apply,
         "rollback": f"cp -a {path!r}.bak.grass {path!r}",
+        "backup_files": [path],
         "risk": "high; modifies sshd_config (backup created). Validate and reload sshd manually."
     }
 

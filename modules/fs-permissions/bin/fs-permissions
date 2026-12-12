@@ -97,6 +97,7 @@ def check_path_perms(path, expected_mode_max, owner_uid, owner_gid, findings, fi
                 "dry_run": f"stat -c '%a %u %g %n' {path!r}",
                 "apply": apply,
                 "rollback": f"chmod {oct(mode)[2:]} {path!r} && chown {owner}:{group} {path!r}",
+                "backup_files": [path],
                 "risk": "medium; changes permissions/ownership on critical system file"
             },
         )
@@ -285,6 +286,7 @@ def main():
                     "dry_run": f"find {root!s} -xdev -perm -0002 ! -type l -ls | head -n 50",
                     "apply": apply,
                     "rollback": None,
+                    "backup_files": example_paths if example_paths else None,
                     "risk": "medium; removes world-writable bit from reported example paths only"
                 },
             )

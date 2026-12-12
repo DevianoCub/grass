@@ -140,6 +140,7 @@ def main():
                             "dry_run": dry_cmd,
                             "apply": apply_cmd,
                             "rollback": f"sysctl -w {key}={raw}",
+                            "backup_files": ["/etc/sysctl.d/99-grass-hardening.conf"],
                             "risk": "low; runtime sysctl change + persistent conf line (review before apply)"
                         })
 

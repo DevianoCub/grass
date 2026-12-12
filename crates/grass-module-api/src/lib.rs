@@ -175,6 +175,8 @@ pub struct Remediation {
     #[serde(default)]
     pub rollback: Option<String>,
     #[serde(default)]
+    pub backup_files: Option<Vec<String>>,
+    #[serde(default)]
     pub risk: Option<String>,
 }
 
@@ -191,6 +193,7 @@ impl Default for Remediation {
             dry_run: None,
             apply: None,
             rollback: None,
+            backup_files: None,
             risk: None,
         }
     }

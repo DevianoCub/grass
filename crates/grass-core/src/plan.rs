@@ -24,6 +24,7 @@ pub struct FixItem {
     pub dry_run: Option<String>,
     pub apply: Option<String>,
     pub rollback: Option<String>,
+    pub backup_files: Option<Vec<String>>,
     pub risk: Option<String>,
 }
 
@@ -56,6 +57,7 @@ pub fn build_plan(report: &ScanReport, only_supported: bool) -> FixPlan {
                 dry_run: f.remediation.dry_run.clone(),
                 apply: f.remediation.apply.clone(),
                 rollback: f.remediation.rollback.clone(),
+                backup_files: f.remediation.backup_files.clone(),
                 risk: f.remediation.risk.clone(),
             });
         }

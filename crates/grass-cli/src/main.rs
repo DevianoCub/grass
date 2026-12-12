@@ -215,7 +215,7 @@ fn run() -> Result<ExitCode> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
-            let result = run_fix(&scan, &only_vec, apply, allow_unsafe);
+            let result = run_fix(&scan, &only_vec, apply, allow_unsafe, audit_log.as_deref());
             grass_core::append_audit_event(audit_log.as_deref(), serde_json::json!({
                 "kind": "fix",
                 "scan_id": scan.scan_id,
